@@ -1,0 +1,319 @@
+// Headless checks of the simulation. Run with no arguments for every test, with a test name for one, or
+// `fentests watch <seed> <players> <minutes>` to print how a computer-only match unfolds.
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "sim/ai.h"
+#include "sim/save.h"
+#include "sim/world.h"
+
+using namespace fen;
+
+static int failures = 0;
+#define CHECK(cond) \
+    do { if (!(cond)) { failures++; std::printf("  FAILED %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
+
+static void run(World& w, float seconds) {
+    for (int i = 0; i < int(seconds * kTicksPerSecond); i++) { w.tick(); w.events.clear(); }
+}
+static std::vector<EntityId> mine(World& w, int p, Kind k) {
+    std::vector<EntityId> out;
+    for (EntityId id : w.active()) if (const Entity* e = w.get(id); e && e->owner == p && e->kind == k) out.push_back(id);
+    return out;
+}
+// A dry open spot of the given size near a player's hall.
+static Vec2 spot(World& w, int p, Kind k) {
+    Vec2 s = w.player(p).start;
+    for (int r = 4; r < 14; r++)
+        for (int y = -r; y <= r; y++)
+            for (int x = -r; x <= r; x++)
+                if (!w.canPlace(p, k, int(s.x) + x, int(s.y) + y)) return {s.x + x + 0.5f, s.y + y + 0.5f};
+    return {-1, -1};
+}
+
+static void gathering() {
+    World w({3, 2, 0});
+    auto men = mine(w, 0, Kind::Fenner);
+    CHECK(men.size() == 5);
+    for (Res r : {Res::Food, Res::Timber, Res::Clay, Res::Iron}) {
+        int before = w.player(0).res[size_t(r)];
+        int t = w.nearestRes(w.player(0).start, r, 25, 0);
+        CHECK(t >= 0);
+        CHECK(!w.issue({Cmd::Gather, 0, men, {}, {}, 0, t}));
+        run(w, 60);
+        CHECK(w.player(0).res[size_t(r)] >= before + 36);
+    }
+}
+
+static void buildingAndTraining() {
+    World w({4, 2, 0});
+    auto men = mine(w, 0, Kind::Fenner);
+    w.player(0).res = {2000, 2000, 2000, 2000};
+    Vec2 at = spot(w, 0, Kind::MusterYard);
+    CHECK(!w.issue({Cmd::Build, 0, men, at, {}, 0, int(Kind::MusterYard)}));
+    CHECK(w.player(0).res[1] == 2000 - def(Kind::MusterYard).cost[1]);
+    CHECK(w.count(0, Kind::MusterYard) == 0);
+    run(w, 40);
+    CHECK(w.count(0, Kind::MusterYard) == 1);
+    auto yard = mine(w, 0, Kind::MusterYard);
+    CHECK(w.issue({Cmd::Train, 0, yard, {}, {}, 0, int(Kind::Warden)}) != nullptr);  // wrong era
+    for (int i = 0; i < 5; i++) CHECK(!w.issue({Cmd::Train, 0, yard, {}, {}, 0, int(Kind::Spearhand)}));
+    run(w, 100);
+    CHECK(w.player(0).pop == 8);  // three fit, then housing stops the queue
+    CHECK(w.get(yard[0])->queue.size() == 2);
+    int food = w.player(0).res[0];
+    CHECK(!w.issue({Cmd::CancelQueue, 0, yard, {}, {}, 0, 1}));
+    CHECK(w.player(0).res[0] == food + def(Kind::Spearhand).cost[0]);
+    // Eras
+    CHECK(w.issue({Cmd::Research, 0, mine(w, 0, Kind::Moothall), {}, {}, 0, int(Tech::BrickEra)}) != nullptr);
+    CHECK(!w.issue({Cmd::Research, 0, mine(w, 0, Kind::Moothall), {}, {}, 0, int(Tech::OakEra)}));
+    run(w, 47);
+    CHECK(w.player(0).era() == 1);
+}
+
+static void farming() {
+    World w({5, 2, 0});
+    auto men = mine(w, 0, Kind::Fenner);
+    CHECK(!w.issue({Cmd::Build, 0, {men[0]}, spot(w, 0, Kind::Plot), {}, 0, int(Kind::Plot)}));
+    run(w, 140);
+    CHECK(w.player(0).gathered[0] >= 24);
+    auto plot = mine(w, 0, Kind::Plot);
+    CHECK(plot.size() == 1 && w.get(plot[0])->farmer == men[0]);
+}
+
+static void wallsAndGates() {
+    World w({6, 2, 0});
+    w.player(0).res = {9000, 9000, 9000, 9000};
+    // Ring of finished walls round a lone spearhand of player 0, with one gate.
+    Vec2 s = w.player(0).start;
+    int cx = -1, cy = -1;
+    for (int y = int(s.y) - 14; y < int(s.y) + 14 && cx < 0; y++)
+        for (int x = int(s.x) - 14; x < int(s.x) + 14 && cx < 0; x++) {
+            bool ok = true;
+            for (int oy = -4; oy <= 4; oy++)
+                for (int ox = -4; ox <= 4; ox++) ok &= w.passable(x + ox, y + oy, 0) && w.passable(x + ox, y + oy, 1);
+            for (EntityId id : w.active()) if (dist(w.get(id)->pos, {x + .5f, y + .5f}) < 6) ok = false;
+            if (ok) { cx = x; cy = y; }
+        }
+    CHECK(cx >= 0);
+    if (cx < 0) return;
+    for (int oy = -2; oy <= 2; oy++)
+        for (int ox = -2; ox <= 2; ox++)
+            if (std::max(std::abs(ox), std::abs(oy)) == 2)
+                w.spawnBuilding(0, ox == 2 && oy == 0 ? Kind::Gate : Kind::Wall, cx + ox, cy + oy, true);
+    EntityId in0 = w.spawnUnit(0, Kind::Spearhand, {cx + 0.5f, cy + 0.5f});
+    Vec2 out{cx + 0.5f, cy + 3.7f};
+    w.issue({Cmd::Move, 0, {in0}, out, {}, 0, 0});
+    run(w, 15);
+    CHECK(w.get(in0) && dist(w.get(in0)->pos, out) < 1.0f);  // own people use the gate
+    w.issue({Cmd::Destroy, 0, {in0}, {}, {}, 0, 0});
+    EntityId in1 = w.spawnUnit(1, Kind::Fenner, {cx + 0.5f, cy + 0.5f});
+    w.issue({Cmd::Move, 1, {in1}, out, {}, 0, 0});
+    run(w, 15);
+    CHECK(w.get(in1) && std::abs(w.get(in1)->pos.x - cx - 0.5f) < 1.6f && std::abs(w.get(in1)->pos.y - cy - 0.5f) < 1.6f);
+}
+
+static int duel(Kind a, int na, Kind b, int nb) {
+    World w({9, 2, 0});
+    Vec2 s = w.player(0).start;
+    Vec2 toMid = Vec2{w.size() / 2.0f, w.size() / 2.0f} - s;
+    Vec2 c = s + toMid * (17.0f / toMid.len());
+    Vec2 step = toMid * (3.0f / toMid.len());
+    std::vector<EntityId> A, B;
+    for (int i = 0; i < na; i++) A.push_back(w.spawnUnit(0, a, c - step + Vec2{0.1f * i, -0.1f * i}));
+    for (int i = 0; i < nb; i++) B.push_back(w.spawnUnit(1, b, c + step + Vec2{0.1f * i, -0.1f * i}));
+    run(w, 0.5f);
+    w.issue({Cmd::AttackMove, 0, A, c, {}, 0, 0});
+    w.issue({Cmd::AttackMove, 1, B, c, {}, 0, 0});
+    run(w, 80);
+    int score = 0;
+    for (EntityId id : A) score += w.get(id) != nullptr;
+    for (EntityId id : B) score -= w.get(id) != nullptr;
+    return score;
+}
+
+static void counters() {
+    CHECK(duel(Kind::Spearhand, 6, Kind::Rider, 5) > 0);
+    CHECK(duel(Kind::Rider, 5, Kind::Slinger, 8) > 0);
+    CHECK(duel(Kind::Slinger, 9, Kind::Spearhand, 6) > 0);
+    CHECK(duel(Kind::Warden, 5, Kind::Spearhand, 7) > 0);
+}
+
+static void ramsBreakHalls() {
+    World w({10, 2, 0});
+    EntityId hall = mine(w, 1, Kind::Moothall)[0];
+    std::vector<EntityId> rams;
+    for (int i = 0; i < 6; i++) rams.push_back(w.spawnUnit(0, Kind::Ram, w.player(1).start + Vec2{5.0f, float(i) - 3}));
+    run(w, 0.5f);
+    CHECK(!w.issue({Cmd::Attack, 0, rams, {}, {}, hall, 0}));
+    run(w, 60);
+    CHECK(!w.get(hall));
+    CHECK(w.winner() == 0);
+}
+
+static void barter() {
+    World w({12, 2, 0});
+    int code = int(Res::Food) * 4 + int(Res::Iron);
+    CHECK(w.issue({Cmd::Barter, 0, {}, {}, {}, 0, code}) != nullptr);  // Reed Era
+    w.player(0).tech[int(Tech::OakEra)] = 1;
+    CHECK(!w.issue({Cmd::Barter, 0, {}, {}, {}, 0, code}));
+    CHECK(w.player(0).res[0] == 250 - kBarterGive && w.player(0).res[3] == kBarterGain);
+    CHECK(w.issue({Cmd::Barter, 0, {}, {}, {}, 0, 0}) != nullptr);
+}
+
+static void tide() {
+    World w({11, 2, 0});
+    CHECK(w.flood() == 0);
+    run(w, 170);
+    CHECK(w.flood() == 1);
+    run(w, 55);
+    CHECK(w.flood() == 0);
+}
+
+static void everyHoldIsReachable() {
+    for (uint64_t seed = 1; seed <= 40; seed++)
+        for (int players : {2, 3, 4}) {
+            World w({seed, players, 0});
+            std::vector<char> seen(size_t(w.size() * w.size()));
+            Vec2 s = w.player(0).start + Vec2{0, 3};
+            std::vector<std::pair<int, int>> open{{int(s.x), int(s.y)}};
+            while (!open.empty()) {
+                auto [x, y] = open.back();
+                open.pop_back();
+                if (!w.passable(x, y, 0) || seen[size_t(y * w.size() + x)]) continue;
+                seen[size_t(y * w.size() + x)] = 1;
+                for (auto [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) open.push_back({x + dx, y + dy});
+            }
+            for (int p = 0; p < players; p++) {
+                Vec2 q = w.player(p).start + Vec2{0, 3};
+                bool ok = seen[size_t(int(q.y) * w.size() + int(q.x))];
+                if (!ok) std::printf("  seed %d players %d: hold %d cut off\n", int(seed), players, p);
+                CHECK(ok);
+                for (Res r : {Res::Food, Res::Timber, Res::Clay, Res::Iron}) CHECK(w.nearestRes(w.player(p).start, r, 16, p) >= 0 || r != Res::Food);
+            }
+        }
+}
+
+static void deterministic() {
+    uint64_t h[2];
+    for (uint64_t& out : h) {
+        World w({21, 3, 0});
+        std::vector<Ai> ais{{0, Skill::Fierce}, {1, Skill::Steady}, {2, Skill::Gentle}};
+        for (int i = 0; i < 6 * 60 * kTicksPerSecond; i++) { for (Ai& a : ais) a.think(w); w.tick(); w.events.clear(); }
+        out = w.hash();
+    }
+    CHECK(h[0] == h[1]);
+}
+
+static void play(World& w, std::vector<Ai>& ais, int ticks) {
+    for (int i = 0; i < ticks; i++) { for (Ai& a : ais) a.think(w); w.tick(); w.events.clear(); }
+}
+
+// Save at quiet, busy, mid-battle and flooded moments; the loaded match must stay in
+// lockstep with the one that was never interrupted.
+static void saving() {
+    World w({52, 3, 0});
+    std::vector<Ai> ais{{0, Skill::Fierce}, {1, Skill::Steady}, {2, Skill::Fierce}};
+    for (int leg = 0; leg < 7; leg++) {
+        play(w, ais, 2 * 60 * kTicksPerSecond + 37 * leg);
+        auto data = packMatch(w, ais);
+        std::unique_ptr<World> copy;
+        std::vector<Ai> minds;
+        CHECK(unpackMatch(data, copy, minds));
+        if (!copy) return;
+        CHECK(packMatch(*copy, minds) == data);
+        play(*copy, minds, 90 * kTicksPerSecond);
+        auto resumed = packMatch(*copy, minds);
+        // Run the live match over the same stretch and compare every byte of state.
+        play(w, ais, 90 * kTicksPerSecond);
+        CHECK(w.hash() == copy->hash());
+        CHECK(packMatch(w, ais) == resumed);
+    }
+    CHECK(w.player(0).kills + w.player(1).kills + w.player(2).kills > 0);  // fighting was covered
+}
+
+static void damagedSaves() {
+    World w({53, 2, 0});
+    std::vector<Ai> ais{{1, Skill::Steady}};
+    play(w, ais, 3 * 60 * kTicksPerSecond);
+    const auto good = packMatch(w, ais);
+    std::unique_ptr<World> out;
+    std::vector<Ai> minds;
+    for (size_t n : {size_t(0), size_t(3), good.size() / 3, good.size() - 1}) {
+        CHECK(!unpackMatch({good.begin(), good.begin() + long(n)}, out, minds));
+        CHECK(!out);
+    }
+    // Scrambled bytes may or may not be noticed here (the file checksum is what rejects
+    // them), but must never crash the loader.
+    Rng rng(9);
+    for (int i = 0; i < 300; i++) {
+        auto bad = good;
+        for (int k = 0; k < 4; k++) bad[size_t(rng.next()) % (i % 2 ? bad.size() : 400)] = uint8_t(rng.next());
+        std::unique_ptr<World> o;
+        unpackMatch(bad, o, minds);
+    }
+}
+
+// The stronger skill should win, and within a sensible time.
+static void match(uint64_t seed) {
+    World w({seed, 2, 0});
+    std::vector<Ai> ais{{0, Skill::Fierce}, {1, Skill::Gentle}};
+    int limit = 45 * 60 * kTicksPerSecond;
+    while (w.winner() < 0 && w.now() < limit) { for (Ai& a : ais) a.think(w); w.tick(); w.events.clear(); }
+    std::printf("  seed %d: winner %d after %.1f min\n", int(seed), w.winner(), w.now() / 1200.0);
+    CHECK(w.winner() == 0);
+}
+
+static void watch(uint64_t seed, int players, int minutes) {
+    players = std::clamp(players, 2, kMaxPlayers);
+    World w({seed, players, 0});
+    std::vector<Ai> ais;
+    for (int p = 0; p < players; p++) ais.push_back({p, p == 0 ? Skill::Fierce : Skill::Steady});
+    auto t0 = std::chrono::steady_clock::now();
+    double worst = 0;
+    for (int i = 0; i < minutes * 1200 && w.winner() < 0; i++) {
+        auto a = std::chrono::steady_clock::now();
+        for (Ai& x : ais) x.think(w);
+        w.tick();
+        w.events.clear();
+        worst = std::max(worst, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count());
+        if (i % 1200 == 1199)
+            for (int p = 0; p < players; p++) {
+                const Player& pl = w.player(p);
+                int idle = 0, men = 0;
+                for (EntityId id : mine(w, p, Kind::Fenner)) { men++; idle += w.get(id)->order == Order::Idle; }
+                std::printf("%2d min  P%d era %d pop %3d/%3d men %2d idle %2d  F%5d T%5d C%5d I%5d  kills %d razed %d\n", i / 1200 + 1, p, pl.era(),
+                            pl.pop, pl.popCap, men, idle, pl.res[0], pl.res[1], pl.res[2], pl.res[3], pl.kills, pl.razed);
+            }
+    }
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("winner %d at %.1f min, average tick %.3f ms, worst %.2f ms\n", w.winner(), w.now() / 1200.0, ms / double(w.now()), worst);
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && !std::strcmp(argv[1], "watch")) {
+        watch(argc > 2 ? strtoull(argv[2], nullptr, 10) : 1, argc > 3 ? atoi(argv[3]) : 2, argc > 4 ? atoi(argv[4]) : 30);
+        return 0;
+    }
+    struct { const char* name; std::function<void()> fn; } tests[] = {
+        {"gathering", gathering}, {"training", buildingAndTraining}, {"farming", farming}, {"walls", wallsAndGates},
+        {"counters", counters}, {"rams", ramsBreakHalls}, {"barter", barter}, {"tide", tide},
+        {"reachable", everyHoldIsReachable}, {"deterministic", deterministic}, {"saving", saving}, {"damaged_saves", damagedSaves},
+        {"match31", [] { match(31); }}, {"match32", [] { match(32); }}, {"match33", [] { match(33); }}, {"match34", [] { match(34); }},
+    };
+    int ran = 0;
+    for (auto& t : tests) {
+        if (argc > 1 && std::strcmp(argv[1], t.name)) continue;
+        int before = failures;
+        std::printf("%s\n", t.name);
+        t.fn();
+        std::printf("  %s\n", failures == before ? "ok" : "FAILED");
+        ran++;
+    }
+    if (!ran) { std::printf("no such test\n"); return 2; }
+    if (failures) std::printf("%d checks failed\n", failures);
+    else std::printf("all passed\n");
+    return failures != 0;
+}

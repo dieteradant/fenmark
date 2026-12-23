@@ -1,0 +1,14 @@
+FENMARK
+
+1. Drag Fenmark into your Applications folder.
+2. Open it. The first time, macOS will say it cannot check the app, because it is
+   not registered with Apple. Click Done (not Move to Trash).
+3. Open System Settings > Privacy & Security, scroll down, and click Open Anyway
+   beside the message about Fenmark. Only do this if you trust whoever sent it.
+   You only need to do it once.
+
+Playing together: everyone needs this same version. One person chooses
+"Play with others", then "Host a match". People on the same network will see the
+match listed. If macOS asks about devices on your local network, choose Allow.
+
+Needs macOS @MIN@ or later, on @ARCHS@.
