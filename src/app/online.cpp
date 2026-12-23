@@ -19,6 +19,7 @@ std::string Game::holdName(int p) const {
 void Game::useSaves(const std::string& dir) {
     saves_.open(dir);
     if (dir.empty()) return;
+    readProgress();
     profile_ = dir + "player.txt";
     size_t n = 0;
     if (char* data = static_cast<char*>(SDL_LoadFile(profile_.c_str(), &n))) {
@@ -77,6 +78,7 @@ void Game::beginNet() {
     if (!net_->takeStart(w, ais)) return;
     world_ = std::move(w);
     ais_ = std::move(ais);
+    mission_.reset();
     me_ = net_->seat();
     names_ = net_->names();
     resetView();

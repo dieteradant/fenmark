@@ -21,12 +21,13 @@ bool Saves::write(const std::string& slot, const SaveInfo& info, const std::vect
     Writer payload;
     SaveInfo i = info;
     io(payload, i);
+    if (i.chapter >= 0) fen::io(payload, i.chapter);
     payload.out.insert(payload.out.end(), body.begin(), body.end());
     Writer file;
     char magic[8];
     std::memcpy(magic, kMagic, 8);
     file.raw(magic, 8);
-    uint32_t version = kSaveVersion;
+    uint32_t version = i.chapter >= 0 ? kChapterVersion : kSaveVersion;
     uint64_t sum = checksum(payload.out.data(), payload.out.size());
     fen::io(file, version);
     fen::io(file, sum);
@@ -52,19 +53,23 @@ const char* Saves::read(const std::string& slot, SaveInfo& info, std::vector<uin
     fen::io(ar, version);
     fen::io(ar, sum);
     if (!ar.ok || std::memcmp(magic, kMagic, 8)) return "This save is damaged";
-    if (version != kSaveVersion) return "Saved by another version of Fenmark";
+    if (version != kSaveVersion && version != kChapterVersion) return "Saved by another version of Fenmark";
     if (checksum(ar.at, ar.left()) != sum) return "This save is damaged";
     io(ar, info);
+    info.chapter = -1;
+    if (version == kChapterVersion) fen::io(ar, info.chapter);
     if (!ar.ok) return "This save is damaged";
     body.assign(ar.at, ar.end);
     return nullptr;
 }
 
+bool Saves::exists(const std::string& slot) const { return enabled() && SDL_GetPathInfo(path(slot).c_str(), nullptr); }
+
 std::vector<SaveSlot> Saves::list() const {
     std::vector<SaveSlot> out = {{"auto", "Autosave", false, nullptr, {}}, {"quick", "Quick save", false, nullptr, {}}};
     for (int i = 1; i <= 5; i++) out.push_back({"slot" + std::to_string(i), "Slot " + std::to_string(i), false, nullptr, {}});
     for (SaveSlot& s : out) {
-        if (!enabled() || !SDL_GetPathInfo(path(s.slot).c_str(), nullptr)) continue;
+        if (!exists(s.slot)) continue;
         std::vector<uint8_t> body;
         s.used = true;
         s.fault = read(s.slot, s.info, body);

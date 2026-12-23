@@ -145,9 +145,19 @@ struct WorldConfig {
     int size = 0;  // 0 = pick from player count
 };
 
+// Set by campaign chapters, which judge for themselves who has won. Not part of a saved
+// match: the chapter puts its rules back when it is resumed.
+struct Rules {
+    bool campaign = false;
+    uint8_t campers = 0;           // bit p set = player p stays in without a Moothall
+    float dry = 150, wet = 48;     // seconds the tide stays out and in
+};
+
 class World {
 public:
     explicit World(const WorldConfig& cfg);
+    void setRules(const Rules& r) { rules_ = r; }
+    const Rules& rules() const { return rules_; }
 
     void tick();
     // Returns nullptr on success, or a short reason the command was refused.
@@ -199,6 +209,7 @@ public:
 private:
     friend struct MapGen;
     friend struct SaveIO;
+    friend struct Stage;
     int idx(int x, int y) const { return y * n_ + x; }
     int tileOf(Vec2 p) const;
     void emit(Ev t, Vec2 p, int player, int arg = 0);
@@ -239,6 +250,7 @@ private:
     void forNear(Vec2 p, float r, const std::function<void(Entity&)>& fn) const;
 
     WorldConfig cfg_;
+    Rules rules_;
     int n_ = 0;
     int64_t tick_ = 0;
     int winner_ = -1;

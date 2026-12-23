@@ -266,6 +266,134 @@ static void match(uint64_t seed) {
     CHECK(w.winner() == 0);
 }
 
+// ---------------------------------------------------------------- campaign
+
+// Stands in for a sensible person. Leads the convoy of chapter two; elsewhere the computer
+// player keeps our hold, and saves up when the chapter is about saving up.
+struct Captain {
+    Ai mind;
+    int leg = 0;
+    explicit Captain(Skill s) : mind(0, s) {}
+
+    void think(World& w, const Mission& m) {
+        if (m.index() == 1) { if (w.now() % 20 == 0) lead(w, m); return; }
+        if (m.index() == 4 && w.now() > 13 * 60 * kTicksPerSecond) { if (w.now() % 20 == 0) hoard(w); return; }
+        mind.think(w);
+        if (m.index() == 2 && w.now() % 20 == 0) defend(w, m);
+    }
+    // Told to hold, so nobody marches off, and spare iron buys timber for more spears.
+    void defend(World& w, const Mission& m) {
+        if (m.markers().empty()) return;
+        Vec2 post = m.markers()[0].pos;
+        if (m.markers().size() > 1) post = (post + m.markers()[1].pos) * 0.5f;
+        std::vector<EntityId> back;
+        for (EntityId id : w.active())
+            if (const Entity* e = w.get(id); e && e->owner == 0 && !isBuilding(e->kind) && e->kind != Kind::Fenner && !e->target && dist(e->pos, post) > 6 && dist(e->dest, post) > 6) back.push_back(id);
+        if (!back.empty()) w.issue({Cmd::AttackMove, 0, back, post, {}, 0, 0});
+        if (w.player(0).res[3] > 200 && w.player(0).res[1] < 150) w.issue({Cmd::Barter, 0, {}, {}, {}, 0, 3 * 4 + 1});
+    }
+    void lead(World& w, const Mission& m) {
+        std::vector<EntityId> guard, folk;
+        for (EntityId id : w.active())
+            if (const Entity* e = w.get(id); e && e->owner == 0) (e->kind == Kind::Fenner ? folk : guard).push_back(id);
+        // Markers are the fires not yet reached, then Sallow Hill.
+        const auto& at = m.markers();
+        const bool enough = m.markers().size() == 1;
+        Vec2 to = enough ? at.back().pos : at.front().pos;
+        auto far = [&](const std::vector<EntityId>& g, Vec2 p) { float d = 0; for (EntityId id : g) d = std::max(d, dist(w.get(id)->pos, p)); return d; };
+        bool fighting = false;
+        for (EntityId id : guard) fighting |= w.get(id)->target != 0;
+        if (!guard.empty() && !fighting && far(guard, to) > 5) w.issue({Cmd::AttackMove, 0, guard, to, {}, 0, 0});
+        // The families follow once the way is clear.
+        if (guard.empty() || (!fighting && far(guard, to) < 7)) w.issue({Cmd::Move, 0, folk, to, {}, 0, 0});
+    }
+    void hoard(World& w) {
+        for (EntityId id : mine(w, 0, Kind::Fenner)) {
+            const Entity* e = w.get(id);
+            if (e->order != Order::Idle && e->job != Res::Clay) continue;
+            Res want = w.player(0).res[3] < 1200 ? Res::Iron : Res::Food;
+            for (Res r : {want, Res::Food, Res::Timber}) {
+                int t = w.nearestRes(e->pos, r, 40, 0);
+                if (t >= 0 && !w.issue({Cmd::Gather, 0, {id}, {}, {}, 0, t})) break;
+            }
+        }
+        if (w.player(0).res[1] > 200 && w.player(0).res[3] < 1200) w.issue({Cmd::Barter, 0, {}, {}, {}, 0, 1 * 4 + 3});
+        std::vector<EntityId> army;
+        for (EntityId id : w.active())
+            if (const Entity* e = w.get(id); e && e->owner == 0 && !isBuilding(e->kind) && e->kind != Kind::Fenner && e->order == Order::Idle && !e->target && dist(e->pos, w.player(0).start) > 12) army.push_back(id);
+        if (!army.empty()) w.issue({Cmd::AttackMove, 0, army, w.player(0).start + Vec2{0, 6}, {}, 0, 0});
+    }
+};
+
+struct Tale { int outcome; double minutes; };
+static Tale playChapter(int chapter, Skill skill, bool well, int limit = 50, bool talk = false) {
+    std::unique_ptr<World> w;
+    std::vector<Ai> ais;
+    Mission m(chapter, skill, w, ais);
+    Captain captain(Skill(std::min(2, int(skill) + 1)));
+    while (!m.outcome() && w->now() < limit * 60 * kTicksPerSecond) {
+        if (well) captain.think(*w, m);
+        for (Ai& a : ais) a.think(*w);
+        w->tick();
+        m.tick(*w);
+        w->events.clear();
+        if (talk) for (const Word& x : m.words) std::printf("  %5.1f  %s\n", w->now() / 1200.0, x.text.c_str());
+        m.words.clear();
+        if (talk && w->now() % 2400 == 0) {
+            const Player& p = w->player(0);
+            std::printf("  %5.1f  pop %d/%d era %d  F%d T%d C%d I%d  kills %d losses %d |", w->now() / 1200.0, p.pop, p.popCap, p.era(), p.res[0], p.res[1], p.res[2], p.res[3], p.kills, p.losses);
+            for (const Goal& g : m.goals()) std::printf(" %s%s;", g.done ? "+" : "-", g.text.c_str());
+            std::printf("\n");
+        }
+    }
+    return {m.outcome(), w->now() / 1200.0};
+}
+
+// Every chapter can be won by playing sensibly, and is lost by leaving our people to it.
+static void chapterHolds(int chapter, Skill s) {
+    {
+        Tale well = playChapter(chapter, s, true), idle = playChapter(chapter, s, false);
+        std::printf("  skill %d: played %s after %.1f min, left alone %s after %.1f min\n", int(s), well.outcome > 0 ? "won" : "NOT WON", well.minutes,
+                    idle.outcome < 0 ? "lost" : "NOT LOST", idle.minutes);
+        CHECK(well.outcome == 1);
+        CHECK(idle.outcome == -1);
+    }
+}
+
+static std::vector<uint8_t> packChapter(const World& w, const std::vector<Ai>& ais, Mission& m) {
+    Writer ar;
+    io(ar, m);
+    auto match = packMatch(w, ais);
+    ar.out.insert(ar.out.end(), match.begin(), match.end());
+    return ar.out;
+}
+
+static void chapterSaves() {
+    for (int c = 0; c < Mission::kChapters; c++) {
+        std::unique_ptr<World> w, copy;
+        std::vector<Ai> ais, minds;
+        Mission m(c, Skill::Steady, w, ais), back;
+        auto go = [](World& x, std::vector<Ai>& a, Mission& k, int seconds) {
+            for (int i = 0; i < seconds * kTicksPerSecond; i++) { for (Ai& b : a) b.think(x); x.tick(); k.tick(x); x.events.clear(); }
+        };
+        go(*w, ais, m, 283);  // past the first events, and off any round number
+        auto data = packChapter(*w, ais, m);
+        Reader ar(data.data(), data.size());
+        io(ar, back);
+        CHECK(ar.ok && unpackMatch({ar.at, ar.end}, copy, minds));
+        if (!copy) return;
+        CHECK(back.resume(*copy));
+        CHECK(back.goals().size() == m.goals().size() && copy->flood() == w->flood());
+        CHECK(packChapter(*copy, minds, back) == data);
+        go(*w, ais, m, 200);
+        go(*copy, minds, back, 200);
+        CHECK(packChapter(*copy, minds, back) == packChapter(*w, ais, m));
+        // A chapter's state must not be put on a match it does not belong to.
+        World other({1, c == 5 ? 2 : 3, 0});
+        CHECK(!back.resume(other));
+    }
+}
+
 static void watch(uint64_t seed, int players, int minutes) {
     players = std::clamp(players, 2, kMaxPlayers);
     World w({seed, players, 0});
@@ -297,17 +425,27 @@ int main(int argc, char** argv) {
         watch(argc > 2 ? strtoull(argv[2], nullptr, 10) : 1, argc > 3 ? atoi(argv[3]) : 2, argc > 4 ? atoi(argv[4]) : 30);
         return 0;
     }
-    struct { const char* name; std::function<void()> fn; } tests[] = {
+    if (argc > 4 && !std::strcmp(argv[1], "chapter")) {  // chapter <1-6> <skill 0-2> well|idle [talk]
+        Tale t = playChapter(atoi(argv[2]) - 1, Skill(std::clamp(atoi(argv[3]), 0, 2)), !std::strcmp(argv[4], "well"), 60, argc > 5);
+        std::printf("chapter %s skill %s %-4s: %s after %.1f min\n", argv[2], argv[3], argv[4], t.outcome > 0 ? "WON" : t.outcome < 0 ? "lost" : "undecided", t.minutes);
+        return 0;
+    }
+    struct Test { std::string name; std::function<void()> fn; };
+    std::vector<Test> tests = {
         {"gathering", gathering}, {"training", buildingAndTraining}, {"farming", farming}, {"walls", wallsAndGates},
         {"counters", counters}, {"rams", ramsBreakHalls}, {"barter", barter}, {"tide", tide},
         {"reachable", everyHoldIsReachable}, {"deterministic", deterministic}, {"saving", saving}, {"damaged_saves", damagedSaves},
+        {"chapter_saves", chapterSaves},
         {"match31", [] { match(31); }}, {"match32", [] { match(32); }}, {"match33", [] { match(33); }}, {"match34", [] { match(34); }},
     };
+    static const char* skills[] = {"gentle", "steady", "fierce"};
+    for (int c = 0; c < Mission::kChapters; c++)
+        for (int k = 0; k < 3; k++) tests.push_back({"chapter" + std::to_string(c + 1) + "_" + skills[k], [=] { chapterHolds(c, Skill(k)); }});
     int ran = 0;
     for (auto& t : tests) {
-        if (argc > 1 && std::strcmp(argv[1], t.name)) continue;
+        if (argc > 1 && t.name != argv[1]) continue;
         int before = failures;
-        std::printf("%s\n", t.name);
+        std::printf("%s\n", t.name.c_str());
         t.fn();
         std::printf("  %s\n", failures == before ? "ok" : "FAILED");
         ran++;

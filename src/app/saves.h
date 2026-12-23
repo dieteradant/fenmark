@@ -7,12 +7,15 @@
 
 namespace fen {
 
-constexpr uint32_t kSaveVersion = 1;  // raise when the saved layout changes
+// Raise both when the saved layout changes. Campaign chapters carry extra state, so they are
+// marked with a version of their own and ordinary matches stay readable by Fenmark 1.2.
+constexpr uint32_t kSaveVersion = 1, kChapterVersion = 2;
 
 struct SaveInfo {
     int64_t savedAt = 0;  // unix seconds
     int64_t ticks = 0;
     int era = 0, pop = 0, rivals = 1, skill = 1;
+    int chapter = -1;     // campaign chapter, or -1 for an ordinary match
 };
 
 struct SaveSlot {
@@ -30,6 +33,7 @@ public:
     bool write(const std::string& slot, const SaveInfo& info, const std::vector<uint8_t>& body) const;
     // Returns nullptr on success, or the reason it could not be read.
     const char* read(const std::string& slot, SaveInfo& info, std::vector<uint8_t>& body) const;
+    bool exists(const std::string& slot) const;
     std::vector<SaveSlot> list() const;  // all slots in a fixed order
 
 private:

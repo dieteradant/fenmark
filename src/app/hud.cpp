@@ -35,28 +35,34 @@ void Game::drawHud() {
     buildCard();
     drawCard();
     drawNotices();
-    if (guide_ && screen_ == Screen::Playing) drawGuide();
+    if (guide_ && screen_ == Screen::Playing) mission_ ? drawGoals() : drawGuide();
     if (!names_.empty() && screen_ == Screen::Playing) drawPeople();
     drawTooltip();
     if (paused_ && screen_ == Screen::Playing) {
         c_.rect({0, kTop, w_, h_ - kTop - kBottom}, Color::hex(0x14110E, 0.45f));
-        float y = kTop + (h_ - kTop - kBottom) * 0.5f - 136;
-        c_.text(net_ ? "Match menu" : "Paused", w_ / 2, y, Font::Title, kPaper, Align::Center);
-        Box a{w_ / 2 - 105, y + 84, 210, 38}, s{w_ / 2 - 105, y + 128, 210, 38}, l{w_ / 2 - 105, y + 172, 210, 38}, b{w_ / 2 - 105, y + 226, 210, 38};
-        menuButton(a, net_ ? "Back to the match" : "Resume", true, net_ ? 0 : 'P');
-        misc_.push_back({a, 0, "", "", {}, nullptr, false, 0, 0, [this] { paused_ = false; }});
         const bool canSave = saveable();
-        if (!canSave) b.y = s.y;
+        float y = kTop + (h_ - kTop - kBottom) * 0.5f - (mission_ ? 184.0f : 140.0f);
+        c_.text(net_ ? "Match menu" : "Paused", w_ / 2, y, Font::Title, kPaper, Align::Center);
+        y += 84;
+        auto row = [&](const char* label, bool on, std::function<void()> f, char key = 0) {
+            Box b{w_ / 2 - 105, y, 210, 38};
+            menuButton(b, label, on, key);
+            misc_.push_back({b, 0, "", "", {}, nullptr, false, 0, 0, std::move(f)});
+            y += 44;
+        };
+        row(net_ ? "Back to the match" : "Resume", true, [this] { paused_ = false; }, net_ ? 0 : 'P');
         if (canSave) {
-            menuButton(s, "Save match", false);
-            misc_.push_back({s, 0, "", "", {}, nullptr, false, 0, 0, [this] { openSheet(Sheet::Save); }});
-            menuButton(l, "Load match", false);
-            misc_.push_back({l, 0, "", "", {}, nullptr, false, 0, 0, [this] { openSheet(Sheet::Load); }});
+            row("Save match", false, [this] { openSheet(Sheet::Save); });
+            row("Load match", false, [this] { openSheet(Sheet::Load); });
         }
-        menuButton(b, "Leave match", false);
-        if (net_) c_.text(net_->hosting() ? "The match goes on meanwhile. You are hosting, so leaving ends it for everyone." : "The match goes on meanwhile. If you leave, a computer takes over.", w_ / 2, b.y + 48, Font::Small, kDim, Align::Center);
-        if (canSave) c_.text("Leaving keeps this match in the autosave.", w_ / 2, y + 272, Font::Small, kDim, Align::Center);
-        misc_.push_back({b, 0, "", "", {}, nullptr, false, 0, 0, [this] { autosave(); toMenu(); }});
+        if (mission_) {
+            row("Read the briefing", false, [this] { paused_ = false; briefing_ = true; });
+            row("Start chapter again", false, [this] { autosave(); startChapter(mission_->index(), mission_->skill()); });
+        }
+        y += 10;
+        row("Leave match", false, [this] { autosave(); toMenu(); });
+        if (net_) c_.text(net_->hosting() ? "The match goes on meanwhile. You are hosting, so leaving ends it for everyone." : "The match goes on meanwhile. If you leave, a computer takes over.", w_ / 2, y + 4, Font::Small, kDim, Align::Center);
+        if (canSave) c_.text("Leaving keeps this match in the autosave.", w_ / 2, y + 2, Font::Small, kDim, Align::Center);
     }
 }
 
@@ -79,8 +85,9 @@ void Game::drawTopBar() {
         c_.text(std::to_string(on[size_t(r)]) + " at work", x + 24, 21, Font::Small, kDim);
         x += 88;
     }
-    bool full = p.pop >= p.popCap;
-    c_.text(std::to_string(p.pop) + " / " + std::to_string(p.popCap), x + 6, 5, Font::Number, full ? kWarn : kPaper);
+    const bool homeless = mission_ && !p.popCap;  // a chapter without a hold of our own
+    bool full = !homeless && p.pop >= p.popCap;
+    c_.text(homeless ? std::to_string(p.pop) : std::to_string(p.pop) + " / " + std::to_string(p.popCap), x + 6, 5, Font::Number, full ? kWarn : kPaper);
     c_.text(full ? "Build cottages" : "People", x + 6, 21, Font::Small, full ? kWarn : kDim);
     x += 96;
     Box ib{x, 6, 78, 27};
@@ -165,6 +172,12 @@ void Game::drawMinimap() {
         if (nt.hasPos && nt.t < 5) {
             float k = std::fmod(nt.t, 1.0f);
             c_.ring(miniPoint(nt.pos), 4 + 14 * k, 2 + 7 * k, 1.6f, kWarn.fade(1 - k), 16);
+        }
+    if (mission_ && screen_ == Screen::Playing)
+        for (const Marker& m : mission_->markers()) {
+            const float r = 3 + m.radius;
+            c_.ring(miniPoint(m.pos), r, r * 0.6f, 3.4f, Color::hex(0x100E0D, 0.8f), 18);
+            c_.ring(miniPoint(m.pos), r, r * 0.6f, 1.8f, kGold, 18);
         }
     for (int i = 0; i < 4; i++) c_.line(c[i], c[(i + 1) & 3], 2, kEdge);
     // Camera frame, clipped to the bar by clamping the corners to the map.
@@ -499,6 +512,7 @@ void Game::drawMenu() {
     c_.line({x + cw + 60, 0}, {x + cw - 60, h_}, 3, kEdge);
     c_.text("Fenmark", x - 2, y, Font::Title, kPaper);
     y += 78;
+    if (page_ == Page::Campaign) return drawCampaign(x, y, 346);
     if (page_ == Page::Online) return drawOnline(x, y, 346);
     if (page_ == Page::Room) return drawRoom(x, y, 346);
     c_.paragraph("Rival holds share one drowned country. Gather, build, and time your marches: when the tide comes in, the fords turn to mire.", x, y, cw - 60, Font::Body, kDim);
@@ -525,7 +539,9 @@ void Game::drawMenu() {
     Box go{x, y, 346, 52};
     menuButton(go, "Start match", true);
     add(go, [this] { start(menuRivals_, Skill(menuSkill_), seed_); }, '\r');
-    Box o{x, y + 64, 346, 38}, l{x, y + 110, 228, 38}, q{x + 236, y + 110, 110, 38};
+    Box s{x, y + 64, 169, 38}, o{x + 177, y + 64, 169, 38}, l{x, y + 110, 228, 38}, q{x + 236, y + 110, 110, 38};
+    menuButton(s, "Campaign", false);
+    add(s, [this] { openCampaign(); });
     menuButton(o, "Play with others", false);
     add(o, [this] { openOnline(); });
     menuButton(l, "Load match", false);
@@ -537,11 +553,11 @@ void Game::drawMenu() {
 
 void Game::drawOver() {
     misc_.clear();
-    bool won = world_->winner() == me_;
+    const bool won = matchWon(), last = mission_ && mission_->index() == Mission::kChapters - 1;
     c_.rect({0, 0, w_, h_}, Color::hex(0x14110E, 0.45f));
-    Box b{w_ / 2 - 290, h_ / 2 - 210, 580, 390};
+    Box b{w_ / 2 - 290, h_ / 2 - 210, 580, mission_ ? 430.0f : 390.0f};
     panel(b);
-    c_.text(won ? "The fen is yours" : "Your hold has fallen", w_ / 2, b.y + 18, Font::Title, won ? kGold : kPaper, Align::Center);
+    c_.text(won ? (mission_ && !last ? "Chapter won" : "The fen is yours") : mission_ ? "Chapter lost" : "Your hold has fallen", w_ / 2, b.y + 18, Font::Title, won ? kGold : kPaper, Align::Center);
     int t = int(world_->now() / kTicksPerSecond);
     char buf[80];
     std::snprintf(buf, sizeof buf, "after %d minutes and %d seconds", t / 60, t % 60);
@@ -563,8 +579,15 @@ void Game::drawOver() {
     }
     if (net_ && net_->state() == Session::State::Playing && world_->winner() < 0)
         c_.text(net_->hosting() ? "The others are playing on. You are hosting, so leaving ends it for them." : "The others are playing on.", w_ / 2, b.y + b.h - 84, Font::Small, kDim, Align::Center);
-    Box m{b.x + 185, b.y + b.h - 60, 210, 40};
-    menuButton(m, "Back to menu", true);
+    if (mission_) c_.paragraph(won ? mission_->about().won : mission_->about().lost, b.x + 30, y + 40, b.w - 60, Font::Body, kPaper);
+    const bool more = mission_ && !(won && last);
+    Box m{b.x + (more ? 300.0f : 185.0f), b.y + b.h - 60, 210, 40};
+    if (more) {
+        Box g{b.x + 70, m.y, 210, 40};
+        menuButton(g, won ? "Next chapter" : "Try again", true);
+        misc_.push_back({g, '\r', "", "", {}, nullptr, false, 0, 0, [this, won] { startChapter(mission_->index() + won, mission_->skill()); }});
+    }
+    menuButton(m, "Back to menu", !more);
     misc_.push_back({m, 0, "", "", {}, nullptr, false, 0, 0, [this] { toMenu(); }});
 }
 
@@ -596,7 +619,8 @@ void Game::drawSheet() {
             int t = int(s.info.ticks / kTicksPerSecond);
             std::snprintf(line, sizeof line, "%s, %d people, %d:%02d played", eraName(s.info.era), s.info.pop, t / 60, t % 60);
             c_.text(line, r.x + 130, r.y + 5, Font::Body, kPaper);
-            std::snprintf(line, sizeof line, "%d %s rival%s", s.info.rivals, skill[std::clamp(s.info.skill, 0, 2)], s.info.rivals == 1 ? "" : "s");
+            if (s.info.chapter >= 0) std::snprintf(line, sizeof line, "Campaign: %s, %s", Mission::chapter(s.info.chapter).title, skill[std::clamp(s.info.skill, 0, 2)]);
+            else std::snprintf(line, sizeof line, "%d %s rival%s", s.info.rivals, skill[std::clamp(s.info.skill, 0, 2)], s.info.rivals == 1 ? "" : "s");
             c_.text(line, r.x + 130, r.y + 24, Font::Small, kDim);
             std::time_t when = std::time_t(s.info.savedAt);
             if (const std::tm* lt = std::localtime(&when)) {

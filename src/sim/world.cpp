@@ -6,7 +6,7 @@
 
 namespace fen {
 
-static constexpr float kDry = 150, kTurn = 12, kWet = 48;  // seconds
+static constexpr float kTurn = 12;  // seconds the tide takes to come in or go out
 static constexpr float kCarry = 12;
 static constexpr float kPlotFood = 320;
 static constexpr int kReseedTimber = 30;
@@ -63,6 +63,7 @@ int World::tileOf(Vec2 p) const {
 }
 
 float World::flood() const {
+    const float kDry = rules_.dry, kWet = rules_.wet;
     float t = std::fmod(float(tick_ % int64_t((kDry + kWet + 2 * kTurn) * kTicksPerSecond)) * kDt, kDry + kWet + 2 * kTurn);
     if (t < kDry) return 0;
     if (t < kDry + kTurn) return (t - kDry) / kTurn;
@@ -71,6 +72,7 @@ float World::flood() const {
 }
 
 float World::secondsToTurn() const {
+    const float kDry = rules_.dry, kWet = rules_.wet;
     float t = float(tick_ % int64_t((kDry + kWet + 2 * kTurn) * kTicksPerSecond)) * kDt;
     if (t < kDry) return kDry - t;
     if (t < kDry + kTurn + kWet) return kDry + kTurn + kWet - t;
@@ -1187,7 +1189,7 @@ void World::checkVictory() {
     for (int p = 0; p < cfg_.players; p++) {
         Player& pl = players_[size_t(p)];
         if (!pl.alive) continue;
-        if (!count(p, Kind::Moothall)) {
+        if (!(rules_.campers >> p & 1) && !count(p, Kind::Moothall)) {
             pl.alive = false;
             emit(Ev::Defeated, pl.start, p);
             for (EntityId id : active_)
@@ -1197,7 +1199,7 @@ void World::checkVictory() {
         left++;
         last = p;
     }
-    if (left == 1) winner_ = last;
+    if (left == 1 && !rules_.campaign) winner_ = last;
 }
 
 void World::tick() {

@@ -16,12 +16,25 @@ Needs CMake 3.20+, a C++20 compiler and SDL3 (`brew install sdl3`).
     cmake --build build -j
     ./build/fenmark
 
-Skip the menu with `./build/fenmark --match 2 fierce 42` (rivals, skill, map seed).
+Skip the menu with `./build/fenmark --match 2 fierce 42` (rivals, skill, map seed) or
+`./build/fenmark --chapter 3 steady` (campaign chapter, skill).
 Press F1 in a match for the controls.
+
+## Campaign
+
+Six linked chapters follow Heron hold from the winter flood to the long tide: raise a hold,
+lead stranded families across the fords, hold out against raids, burn the watchtowers, pay
+the barge folk, and bring down two rivals while the tides stand twice as long. Winning a
+chapter opens the next, and each can be played at any of the three skills. Chapters can be
+saved and loaded like any match.
+
+Chapters live in `src/sim/mission.cpp`: the table at the top holds their text, map and tide,
+the constructor sets the stage, and `judge` holds the goals and events. Every chapter is
+tested at every skill: a stand-in player must win it, and leaving it alone must lose it.
 
 ## Sharing it
 
-`packaging/make-app.sh` builds `dist/Fenmark-1.2.zip`, a self-contained Mac app with a note on
+`packaging/make-app.sh` builds `dist/Fenmark-1.3.zip`, a self-contained Mac app with a note on
 how to open it. Raise `VERSION` in the script for each release; everyone in an online match
 should have the same one.
 
@@ -60,7 +73,8 @@ three minutes of play and whenever you leave a match or quit. A loaded match sta
 
 Saves live in `~/Library/Application Support/Fenmark/` on macOS. Use `--saves DIR` to keep
 them elsewhere. When a saved field is added or changed, update `src/sim/save.cpp` and raise
-`kSaveVersion` in `src/app/saves.h`; older saves are then refused with a clear message.
+the versions in `src/app/saves.h`; older saves are then refused with a clear message.
+Campaign saves have a version of their own, so ordinary matches still open in Fenmark 1.2.
 
 ## Layout
 
@@ -69,6 +83,7 @@ them elsewhere. When a saved field is added or changed, update `src/sim/save.cpp
 | `src/sim/defs.cpp` | Every unit, building and technology. Balance changes go here |
 | `src/sim/world.*`, `path.cpp`, `mapgen.*` | Simulation: fixed 20 ticks a second, deterministic, no graphics |
 | `src/sim/ai.*` | Computer player. Uses the same commands as you and gets no free resources, but knows where rival holds are |
+| `src/sim/mission.*` | Campaign chapters: their ground, goals and events |
 | `src/sim/save.*`, `archive.h` | Packs a whole match so it resumes exactly |
 | `src/net/` | Sockets, finding matches, and keeping copies in step |
 | `src/app/` | SDL3 front end. All art, sound and music is generated in code |
@@ -85,7 +100,7 @@ minutes). `./build/fenmark --script FILE` drives the real interface from a text 
 
 ## Not included
 
-Campaigns and hills.
+Hills.
 
 ## License
 

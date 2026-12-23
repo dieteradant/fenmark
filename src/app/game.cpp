@@ -24,6 +24,7 @@ static Color groundColor(const Tile& t) {
 
 void Game::start(int rivals, Skill skill, uint64_t seed) {
     world_ = std::make_unique<World>(WorldConfig{seed, rivals + 1, 0});
+    mission_.reset();
     me_ = 0;
     names_.clear();
     ais_.clear();
@@ -51,7 +52,7 @@ void Game::resetView() {
     steps_ = {};
     focus_ = Field::None;
     chat_.clear();
-    paused_ = reveal_ = help_ = hasAlert_ = wallDrag_ = false;
+    paused_ = reveal_ = help_ = briefing_ = hasAlert_ = wallDrag_ = false;
     speed_ = 1;
     acc_ = 0;
     zoom_ = 1.25f;
@@ -69,10 +70,12 @@ bool Game::save(const std::string& slot) {
     info.era = world_->player(me_).era();
     info.pop = world_->player(me_).pop;
     info.rivals = world_->playerCount() - 1;
-    info.skill = ais_.empty() ? 1 : int(ais_[0].skill());
-    // The player's own view first, then the match.
+    info.skill = mission_ ? int(mission_->skill()) : ais_.empty() ? 1 : int(ais_[0].skill());
+    if (mission_) info.chapter = mission_->index();
+    // The player's own view first, then the chapter if there is one, then the match.
     Writer ar;
     io(ar, cam_); io(ar, zoom_); io(ar, speed_); io(ar, guide_); io(ar, steps_); io(ar, sel_); io(ar, groups_);
+    if (mission_) io(ar, *mission_);
     auto match = packMatch(*world_, ais_);
     ar.out.insert(ar.out.end(), match.begin(), match.end());
     return saves_.write(slot, info, ar.out);
@@ -91,10 +94,12 @@ bool Game::load(const std::string& slot) {
     std::array<std::vector<EntityId>, 10> groups;
     std::unique_ptr<World> world;
     std::vector<Ai> ais;
+    std::unique_ptr<Mission> mission;
     if (!why) {
         Reader ar(body.data(), body.size());
         io(ar, cam); io(ar, zoom); io(ar, speed); io(ar, guide); io(ar, steps); io(ar, sel); io(ar, groups);
-        if (!ar.ok || !unpackMatch({ar.at, ar.end}, world, ais)) why = "This save is damaged";
+        if (info.chapter >= 0) io(ar, *(mission = std::make_unique<Mission>()));
+        if (!ar.ok || !unpackMatch({ar.at, ar.end}, world, ais) || (mission && !mission->resume(*world))) why = "This save is damaged";
     }
     if (why) {  // the current match is untouched
         say(why, kWarn);
@@ -104,6 +109,7 @@ bool Game::load(const std::string& slot) {
     leaveNet();
     world_ = std::move(world);
     ais_ = std::move(ais);
+    mission_ = std::move(mission);
     me_ = 0;
     names_.clear();
     resetView();
@@ -121,7 +127,7 @@ bool Game::load(const std::string& slot) {
 }
 
 void Game::autosave() {
-    if (!saveable() || !world_->player(me_).alive || world_->winner() >= 0) return;
+    if (!saveable() || matchOver()) return;
     lastAuto_ = world_->now();
     if (!save("auto")) say("Could not write the autosave", kWarn);
 }
@@ -191,8 +197,8 @@ Vec2 Game::lerped(const Entity& e) const { return e.prev + (e.pos - e.prev) * al
 
 void Game::fastForward(int ticks) {
     for (int i = 0; i < ticks && world_; i++) {
-        for (Ai& a : ais_) a.think(*world_);
-        world_->tick();
+        advance();
+        if (mission_ && mission_->outcome()) i = ticks;
         if (screen_ == Screen::Playing) {
             for (const Event& e : world_->events)
                 if (e.type == Ev::Researched && e.player == me_) say(std::string(techDef(Tech(e.arg)).name) + " complete", kPaper);
@@ -231,7 +237,7 @@ void Game::update(float dt) {
 
     // An online match goes on behind menus, and after our own hold has fallen.
     const bool online = net_ && net_->state() == Session::State::Playing && screen_ != Screen::Menu;
-    bool run = online || screen_ == Screen::Menu || (screen_ == Screen::Playing && !paused_ && !help_ && sheet_ == Sheet::None);
+    bool run = online || screen_ == Screen::Menu || (screen_ == Screen::Playing && !paused_ && !help_ && !briefing_ && sheet_ == Sheet::None);
     if (run) {
         acc_ += dt * (online ? net_->rate() : float(screen_ == Screen::Menu ? 2 : speed_));
         int guard = 0;
@@ -239,10 +245,7 @@ void Game::update(float dt) {
             acc_ -= kDt;
             if (online) {
                 if (!net_->step(world_, ais_)) { acc_ = kDt; break; }
-            } else {
-                for (Ai& a : ais_) a.think(*world_);
-                world_->tick();
-            }
+            } else advance();
             if (world_->now() == printAt_) { std::printf("tick %lld hash %016llx resyncs %d\n", static_cast<long long>(printAt_), static_cast<unsigned long long>(world_->hash()), net_ ? net_->resyncs() : 0); std::fflush(stdout); }
             drainEvents();
         }
@@ -269,13 +272,14 @@ void Game::update(float dt) {
         steps_[5] |= p.era() >= 1;
         steps_[6] |= p.razed > 0;
         if (world_->now() - lastAuto_ >= 180 * kTicksPerSecond) autosave();
-        if (world_->winner() >= 0 || !p.alive) {
+        if (matchOver()) {
             screen_ = Screen::Over;
             reveal_ = true;
             cancelMode();
             sheet_ = Sheet::None;
             focus_ = Field::None;
-            audio_.play(world_->winner() == me_ ? Sfx::Win : Sfx::Lose, 1);
+            audio_.play(matchWon() ? Sfx::Win : Sfx::Lose, 1);
+            if (mission_) chapterEnded();
         }
     }
 }
@@ -351,6 +355,7 @@ void Game::draw() {
         drawHud();
         if (screen_ == Screen::Over) drawOver();
         else if (help_) drawHelp();
+        else if (briefing_) drawBriefing();
     }
     if (sheet_ != Sheet::None) drawSheet();
     c_.flush();
@@ -368,6 +373,7 @@ void Game::drawWorld() {
     drawObjects(x0, y0, x1, y1);
     drawShots();
     drawFx();
+    if (mission_ && screen_ == Screen::Playing) drawMarkers();
     drawGhost();
 }
 
@@ -840,7 +846,7 @@ void Game::leftDown(P p, bool shift) {
             run();
             return;
         }
-    if (screen_ != Screen::Playing || help_ || sheet_ != Sheet::None) return;
+    if (screen_ != Screen::Playing || help_ || briefing_ || sheet_ != Sheet::None) return;
     if (overMini(p)) {
         if (mode_ == Mode::AttackMove) {
             order({Cmd::AttackMove, me_, sel_, miniTile(p), {}, 0, 0});
@@ -904,7 +910,7 @@ void Game::leftUp(P p, bool shift) {
 
 void Game::rightClick(P p) {
     if (mode_ != Mode::Normal) { cancelMode(); return; }
-    if (screen_ != Screen::Playing || help_ || sheet_ != Sheet::None || !commandable()) return;
+    if (screen_ != Screen::Playing || help_ || briefing_ || sheet_ != Sheet::None || !commandable()) return;
     bool mini = overMini(p);
     if (overHud(p) && !mini) return;
     Vec2 t = mini ? miniTile(p) : toTile(p);
@@ -968,10 +974,11 @@ void Game::keyDown(SDL_Keycode k, SDL_Keymod mod) {
     }
     if (mod & SDL_KMOD_GUI) return;  // leave system shortcuts alone
 
+    if (briefing_ && (k == SDLK_ESCAPE || k == SDLK_SPACE)) { briefing_ = false; return; }
     if (k == SDLK_F1 || (help_ && k == SDLK_ESCAPE)) { if (screen_ == Screen::Playing) help_ = !help_; return; }
     if (k == SDLK_F10) { audio_.music = !audio_.music; return; }
     if (k == SDLK_F9) { audio_.sound = !audio_.sound; return; }
-    if (screen_ != Screen::Playing || help_) {
+    if (screen_ != Screen::Playing || help_ || briefing_) {
         for (auto& b : misc_)
             if (b.key && b.run && SDL_tolower(b.key) == int(k)) { auto run = b.run; run(); return; }
         return;

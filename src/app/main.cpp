@@ -2,6 +2,7 @@
 //
 //   fenmark                              play
 //   fenmark --match 2 fierce 42          skip the menu: rivals, skill, map seed
+//   fenmark --chapter 3 fierce           go straight to a campaign chapter
 //   fenmark --size 1280x800              window size
 //   fenmark --saves dir                  keep saved games somewhere else
 //   fenmark --host                       open a match for others to join
@@ -162,7 +163,7 @@ struct Script {
 }  // namespace
 
 int main(int argc, char** argv) {
-    int w = 1280, h = 800, rivals = 0;
+    int w = 1280, h = 800, rivals = 0, chapter = 0;
     uint64_t seed = 0;
     Skill skill = Skill::Steady;
     Script script;
@@ -177,6 +178,10 @@ int main(int argc, char** argv) {
             skill = !std::strcmp(argv[i + 2], "gentle") ? Skill::Gentle : !std::strcmp(argv[i + 2], "fierce") ? Skill::Fierce : Skill::Steady;
             seed = std::strtoull(argv[i + 3], nullptr, 10);
             i += 3;
+        } else if (!std::strcmp(argv[i], "--chapter") && i + 2 < argc) {
+            chapter = std::clamp(std::atoi(argv[i + 1]), 1, Mission::kChapters);
+            skill = !std::strcmp(argv[i + 2], "gentle") ? Skill::Gentle : !std::strcmp(argv[i + 2], "fierce") ? Skill::Fierce : Skill::Steady;
+            i += 2;
         } else if (!std::strcmp(argv[i], "--saves") && i + 1 < argc) {
             saveDir = argv[++i];
             if (saveDir.empty() || saveDir.back() != '/') saveDir += '/';
@@ -189,11 +194,11 @@ int main(int argc, char** argv) {
             if (!f) { std::fprintf(stderr, "cannot read %s\n", argv[i]); return 2; }
             for (std::string l; std::getline(f, l);) if (!l.empty() && l[0] != '#') script.lines.push_back(l);
             scripted = true;
-        } else { std::fprintf(stderr, "usage: fenmark [--size WxH] [--match RIVALS gentle|steady|fierce SEED] [--saves DIR] [--host | --join ADDRESS] [--name NAME] [--port N] [--script FILE]\n"); return 2; }
+        } else { std::fprintf(stderr, "usage: fenmark [--size WxH] [--match RIVALS gentle|steady|fierce SEED] [--chapter 1-6 gentle|steady|fierce] [--saves DIR] [--host | --join ADDRESS] [--name NAME] [--port N] [--script FILE]\n"); return 2; }
     }
 
     SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "1");
-    SDL_SetAppMetadata("Fenmark", "1.2", "local.fenmark");
+    SDL_SetAppMetadata("Fenmark", "1.3", "local.fenmark");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) { std::fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (scripted ? SDL_WINDOW_HIDDEN : 0);
     SDL_Window* win = SDL_CreateWindow("Fenmark", w, h, flags);
@@ -217,7 +222,8 @@ int main(int argc, char** argv) {
     game.useSaves(saveDir);
     game.usePort(uint16_t(port));
     game.useName(name);
-    if (rivals) game.start(rivals, skill, seed);
+    if (chapter) game.startChapter(chapter - 1, skill);
+    else if (rivals) game.start(rivals, skill, seed);
     else game.toMenu();
     if (hosting) game.hostOnline();
     else if (!joinAt.empty()) game.joinOnline(joinAt);

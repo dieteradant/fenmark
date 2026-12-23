@@ -5,7 +5,7 @@
 #   SIGN_ID="Developer ID Application: ..."          sign with a certificate
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=1.2
+VERSION=1.3
 if [ -z "${SDL_PREFIX:-}" ]; then
     # Prefer our own SDL (see build-sdl.sh); Homebrew's runs only on recent Apple silicon Macs.
     if [ -f third_party/sdl3/lib/libSDL3.0.dylib ]; then SDL_PREFIX="$PWD/third_party/sdl3"; else SDL_PREFIX=$(brew --prefix sdl3); fi
@@ -27,6 +27,7 @@ cp build/package/fenmark "$APP/Contents/MacOS/Fenmark"
 cp "$LIB" "$APP/Contents/Frameworks/libSDL3.0.dylib"
 cp packaging/Fenmark.icns "$APP/Contents/Resources/"
 cp "$SDL_PREFIX/LICENSE.txt" "$APP/Contents/Resources/SDL3-LICENSE.txt"
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 chmod u+w "$APP/Contents/Frameworks/libSDL3.0.dylib"
 strip -x "$APP/Contents/MacOS/Fenmark"
 
@@ -69,6 +70,7 @@ fi
 
 case "$ARCHS" in *x86_64*) KIND="Apple silicon or Intel Macs";; *) KIND="Macs with Apple silicon (M1 or newer)";; esac
 sed -e "s/@MIN@/$MIN/" -e "s/@ARCHS@/$KIND/" packaging/how-to-open.txt > "$STAGE/Fenmark/How to open.txt"
+cp LICENSE "$STAGE/Fenmark/License.txt"
 mkdir -p dist
 rm -rf dist/Fenmark.app dist/Fenmark-$VERSION.zip
 ditto -c -k --norsrc --keepParent "$STAGE/Fenmark" "dist/Fenmark-$VERSION.zip"

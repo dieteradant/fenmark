@@ -9,6 +9,7 @@
 #include "saves.h"
 #include "net/session.h"
 #include "sim/ai.h"
+#include "sim/mission.h"
 #include "sim/world.h"
 
 namespace fen {
@@ -16,7 +17,7 @@ namespace fen {
 enum class Screen { Menu, Playing, Over };
 enum class Mode { Normal, Place, AttackMove };
 enum class Sheet { None, Save, Load };
-enum class Page { Main, Online, Room };       // of the menu
+enum class Page { Main, Campaign, Online, Room };  // of the menu
 enum class Field { None, Name, Address, Chat };  // what the keyboard is typing into
 
 struct Button {
@@ -38,6 +39,7 @@ class Game {
 public:
     Game(Canvas& c, Audio& a) : c_(c), audio_(a) {}
     void start(int rivals, Skill skill, uint64_t seed);
+    void startChapter(int chapter, Skill skill);
     void toMenu();
     void resize(float w, float h) { w_ = w; h_ = h; }
     void event(const SDL_Event& e);
@@ -46,6 +48,7 @@ public:
     bool wantsQuit() const { return quit_; }
 
     void useSaves(const std::string& dir);
+    const Mission* mission() const { return mission_.get(); }
     void usePort(uint16_t p) { port_ = p; }
     void useName(const std::string& n) { if (!n.empty()) name_ = cleanText(n, kNameMax); }
     void hostOnline();
@@ -97,6 +100,10 @@ private:
     void drawTooltip();
     void drawNotices();
     void drawGuide();
+    void drawGoals();
+    void drawMarkers();
+    void drawBriefing();
+    void drawCampaign(float x, float y, float w);
     void drawMenu();
     void drawOnline(float x, float y, float w);
     void drawRoom(float x, float y, float w);
@@ -109,6 +116,15 @@ private:
     void resetView();
     // Saves hold one player's match against computers, seen from the first seat.
     bool saveable() const { return world_ && screen_ == Screen::Playing && saves_.enabled() && !net_ && me_ == 0; }
+
+    // --- campaign.cpp
+    void openCampaign();
+    void advance();                // one tick of a match on this computer
+    void readProgress();
+    void chapterEnded();
+    bool chapterOpen(int i) const { return i == 0 || allOpen_ || best_[size_t(i - 1)] >= 0; }
+    bool matchOver() const { return mission_ ? mission_->outcome() != 0 : world_->winner() >= 0 || !world_->player(me_).alive; }
+    bool matchWon() const { return mission_ ? mission_->outcome() > 0 : world_->winner() == me_; }
 
     // --- online.cpp
     void updateNet();
@@ -159,6 +175,11 @@ private:
     Audio& audio_;
     std::unique_ptr<World> world_;
     std::vector<Ai> ais_;
+    std::unique_ptr<Mission> mission_;  // the campaign chapter being played, if any
+    bool briefing_ = false;             // reading about it; the match waits
+    std::array<int, Mission::kChapters> best_ = {-1, -1, -1, -1, -1, -1};  // hardest skill each chapter was won at
+    bool allOpen_ = false;
+    int menuChapter_ = 0;
     Screen screen_ = Screen::Menu;
     Mode mode_ = Mode::Normal;
     Kind placing_ = Kind::Cottage;
