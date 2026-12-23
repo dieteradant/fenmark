@@ -13,7 +13,7 @@
 
 namespace fen {
 
-constexpr uint32_t kProtocol = 1;
+constexpr uint32_t kProtocol = 2;  // 2: hills
 constexpr int kTurnTicks = 2;    // 100 ms
 constexpr size_t kNameMax = 12;
 constexpr int kBurst = 96;       // most commands a guest can have waiting

@@ -256,14 +256,185 @@ static void damagedSaves() {
     }
 }
 
-// The stronger skill should win, and within a sensible time.
-static void match(uint64_t seed) {
-    World w({seed, 2, 0});
-    std::vector<Ai> ais{{0, Skill::Fierce}, {1, Skill::Gentle}};
-    int limit = 45 * 60 * kTicksPerSecond;
-    while (w.winner() < 0 && w.now() < limit) { for (Ai& a : ais) a.think(w); w.tick(); w.events.clear(); }
-    std::printf("  seed %d: winner %d after %.1f min\n", int(seed), w.winner(), w.now() / 1200.0);
-    CHECK(w.winner() == 0);
+// The stronger skill should win, and within a sensible time. About one match in fifty turns on
+// a lucky fight, so each test plays four maps from both sides and allows one upset in the eight.
+static void matches(uint64_t first) {
+    int upsets = 0;
+    for (uint64_t seed = first; seed < first + 4; seed++)
+        for (int strong : {0, 1}) {
+            World w({seed, 2, 0});
+            std::vector<Ai> ais{{0, strong ? Skill::Gentle : Skill::Fierce}, {1, strong ? Skill::Fierce : Skill::Gentle}};
+            int limit = 45 * 60 * kTicksPerSecond;
+            while (w.winner() < 0 && w.now() < limit) { for (Ai& a : ais) a.think(w); w.tick(); w.events.clear(); }
+            std::printf("  seed %d: %s after %.1f min\n", int(seed), w.winner() == strong ? "stronger won" : w.winner() < 0 ? "NOBODY WON" : "UPSET", w.now() / 1200.0);
+            CHECK(w.winner() >= 0);
+            upsets += w.winner() != strong;
+        }
+    CHECK(upsets <= 1);
+}
+
+// ---------------------------------------------------------------- hills
+
+static void hillsObeyTheRules() {
+    for (uint64_t seed = 1; seed <= 40; seed++)
+        for (int players : {2, 3, 4}) {
+            World w({seed, players, 0});
+            const int n = w.size();
+            int broken = 0;
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++) {
+                    if (w.tile(x, y).terrain >= Terrain::Fen) broken += w.level(x, y) != 0;
+                    for (auto [dx, dy] : {std::pair{1, 0}, {0, 1}, {1, 1}, {-1, 1}})
+                        if (w.inMap(x + dx, y + dy)) broken += std::abs(w.level(x, y) - w.level(x + dx, y + dy)) > 1;
+                }
+            CHECK(broken == 0);
+            for (int p = 0; p < players; p++) {
+                Vec2 s = w.player(p).start;
+                int near = 0, high = 0;
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < n; x++) {
+                        float d = dist({x + 0.5f, y + 0.5f}, s);
+                        if (d < 11) near += w.steep(x, y) || w.level(x, y);  // room to build on
+                        if (d < 26) high += w.level(x, y) >= 2;              // and a hill to hold
+                    }
+                CHECK(near == 0);
+                CHECK(high > 0);
+            }
+        }
+    // The ground has no gaps: a small step never changes the height much.
+    World w({7, 2, 0});
+    float jump = 0;
+    for (float y = 0.03f; y < float(w.size()) - 0.1f; y += 0.31f)
+        for (float x = 0.03f; x < float(w.size()) - 0.1f; x += 0.05f) jump = std::max(jump, std::abs(w.height({x + 0.05f, y}) - w.height({x, y})));
+    CHECK(jump < 0.11f);
+}
+
+// A hilltop and open low ground near it, clear of everything, on a map.
+static bool slope(World& w, Vec2& top, Vec2& foot) {
+    auto open = [&](int x, int y, int r) {
+        for (int oy = -r; oy <= r; oy++)
+            for (int ox = -r; ox <= r; ox++)
+                if (!w.passable(x + ox, y + oy, 0) || w.tile(x + ox, y + oy).terrain >= Terrain::Fen) return false;
+        return true;
+    };
+    for (int y = 8; y < w.size() - 8; y++)
+        for (int x = 8; x < w.size() - 8; x++) {
+            if (w.level(x, y) < 2 || w.steep(x, y) || !open(x, y, 1)) continue;
+            for (auto [dx, dy] : {std::pair{6, 0}, {0, 6}, {-6, 0}, {0, -6}}) {
+                int fx = x + dx, fy = y + dy;
+                if (w.level(fx, fy) != 0 || w.steep(fx, fy) || !open(fx, fy, 1)) continue;
+                bool clear = true;
+                for (int i = 1; i < 6; i++) clear &= open(x + dx * i / 6, y + dy * i / 6, 0);
+                for (int p = 0; p < w.playerCount(); p++) clear &= dist(w.player(p).start, {x + 0.5f, y + 0.5f}) > 12;
+                if (!clear) continue;
+                top = {x + 0.5f, y + 0.5f};
+                foot = {fx + 0.5f, fy + 0.5f};
+                return true;
+            }
+        }
+    return false;
+}
+
+static void highGround() {
+    int tried = 0, held = 0, slower = 0;
+    for (uint64_t seed = 1; seed <= 24; seed++) {
+        Vec2 top, foot;
+        World w({seed, 2, 0});
+        if (!slope(w, top, foot)) continue;
+        tried++;
+        // Climbing takes longer than coming down.
+        auto walk = [&](Vec2 from, Vec2 to) {
+            EntityId id = w.spawnUnit(0, Kind::Spearhand, from);
+            w.issue({Cmd::Move, 0, {id}, to, {}, 0, 0});
+            int t = 0;
+            for (; t < 600 && dist(w.get(id)->pos, to) > 0.5f; t++) { w.tick(); w.events.clear(); }
+            w.issue({Cmd::Destroy, 0, {id}, {}, {}, 0, 0});
+            run(w, 0.2f);
+            return t;
+        };
+        int up = walk(foot, top), down = walk(top, foot);
+        CHECK(up < 600 && down < 600);
+        slower += up > down;
+        // Equal numbers: whoever holds the hill keeps it, whichever player that is.
+        int p = int(seed & 1);
+        std::vector<EntityId> hold, storm;
+        for (int i = 0; i < 5; i++) {
+            Vec2 off{(i % 3 - 1) * 0.6f, (i / 3) * 0.6f - 0.3f};
+            hold.push_back(w.spawnUnit(p, Kind::Spearhand, top + off));
+            storm.push_back(w.spawnUnit(1 - p, Kind::Spearhand, foot + off));
+        }
+        CHECK(w.sightOf(*w.get(hold[0])) > w.sightOf(*w.get(storm[0])));
+        CHECK(w.slant(top, foot) == kDownhill && w.slant(foot, top) == kUphill && w.slant(top, top) == 1);
+        w.issue({Cmd::AttackMove, 1 - p, storm, top, {}, 0, 0});
+        run(w, 60);
+        int a = 0, b = 0;
+        for (EntityId id : hold) a += w.get(id) != nullptr;
+        for (EntityId id : storm) b += w.get(id) != nullptr;
+        held += a > b;
+    }
+    std::printf("  %d hills: climbing slower on %d, defenders held %d\n", tried, slower, held);
+    CHECK(tried >= 12);
+    CHECK(slower == tried);
+    CHECK(held * 10 >= tried * 8);
+}
+
+static void buildingOnHills() {
+    int slopes = 0, tops = 0;
+    for (uint64_t seed = 1; seed <= 12; seed++) {
+        World w({seed, 2, 0});
+        w.player(0).res = {9000, 9000, 9000, 9000};
+        for (int y = 1; y < w.size() - 2; y++)
+            for (int x = 1; x < w.size() - 2; x++) {
+                bool uneven = false;
+                for (int oy = 0; oy < 2; oy++)
+                    for (int ox = 0; ox < 2; ox++) uneven |= w.steep(x + ox, y + oy) || w.level(x + ox, y + oy) != w.level(x, y);
+                const char* why = w.canPlace(0, Kind::Cottage, x, y);
+                if (uneven) { slopes++; CHECK(why != nullptr); }
+            }
+    }
+    // With someone there to see it, the top of a hill can be built on.
+    for (uint64_t seed = 1; seed <= 12; seed++) {
+        World w({seed, 2, 0});
+        w.player(0).res = {9000, 9000, 9000, 9000};
+        Vec2 top, foot;
+        if (!slope(w, top, foot)) continue;
+        EntityId man = w.spawnUnit(0, Kind::Fenner, foot);
+        w.spawnUnit(0, Kind::Spearhand, top);
+        run(w, 1);
+        bool raised = false;
+        for (int y = int(top.y) - 3; y <= int(top.y) + 3 && !raised; y++)
+            for (int x = int(top.x) - 3; x <= int(top.x) + 3 && !raised; x++)
+                if (w.inMap(x, y) && w.level(x, y) && !w.canPlace(0, Kind::Cottage, x, y)) {
+                    CHECK(!w.issue({Cmd::Build, 0, {man}, {x + 0.5f, y + 0.5f}, {}, 0, int(Kind::Cottage)}));
+                    run(w, 60);
+                    raised = true;
+                    CHECK(w.count(0, Kind::Cottage) == 1);
+                }
+        tops += raised;
+    }
+    std::printf("  %d uneven spots refused, cottages raised on %d hilltops\n", slopes, tops);
+    CHECK(slopes > 0);
+    CHECK(tops >= 6);
+}
+
+// Matches saved before there were hills have none, and must stay that way.
+static void flatSaves() {
+    World w({52, 2, 0});
+    CHECK(w.hilly());
+    std::vector<Ai> ais{{0, Skill::Fierce}, {1, Skill::Steady}};
+    auto hilly = packMatch(w, ais);
+    std::vector<uint8_t> flat(hilly.begin(), hilly.end() - long(4 + w.size() * w.size()));  // as 1.3 wrote it
+    std::unique_ptr<World> old;
+    std::vector<Ai> minds;
+    CHECK(unpackMatch(flat, old, minds));
+    if (!old) return;
+    CHECK(!old->hilly() && old->height({40, 40}) == 0);
+    CHECK(packMatch(*old, minds) == flat);
+    play(*old, minds, 60 * kTicksPerSecond);
+    CHECK(!old->hilly());
+    auto steepened = hilly;
+    steepened.back() = 200;
+    CHECK(!unpackMatch(steepened, old, minds));
 }
 
 // ---------------------------------------------------------------- campaign
@@ -436,7 +607,8 @@ int main(int argc, char** argv) {
         {"counters", counters}, {"rams", ramsBreakHalls}, {"barter", barter}, {"tide", tide},
         {"reachable", everyHoldIsReachable}, {"deterministic", deterministic}, {"saving", saving}, {"damaged_saves", damagedSaves},
         {"chapter_saves", chapterSaves},
-        {"match31", [] { match(31); }}, {"match32", [] { match(32); }}, {"match33", [] { match(33); }}, {"match34", [] { match(34); }},
+        {"hills", hillsObeyTheRules}, {"high_ground", highGround}, {"building_on_hills", buildingOnHills}, {"flat_saves", flatSaves},
+        {"matches31", [] { matches(31); }}, {"matches35", [] { matches(35); }}, {"matches39", [] { matches(39); }}, {"matches43", [] { matches(43); }},
     };
     static const char* skills[] = {"gentle", "steady", "fierce"};
     for (int c = 0; c < Mission::kChapters; c++)

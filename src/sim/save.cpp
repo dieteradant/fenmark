@@ -108,6 +108,7 @@ struct SaveIO {
         uint32_t n = uint32_t(ais.size());
         io(ar, n);
         for (const Ai& a : ais) ai(ar, const_cast<Ai&>(a));
+        if (w.hilly_) io(ar, w.level_);  // flat matches are written as they were before there were hills
         return std::move(ar.out);
     }
 
@@ -127,7 +128,14 @@ struct SaveIO {
             ai(ar, a);
             if (a.p_ < 0 || a.p_ >= cfg.players || a.skill_ < Skill::Gentle || a.skill_ > Skill::Fierce) return false;
         }
+        std::fill(w->level_.begin(), w->level_.end(), uint8_t(0));
+        if (ar.ok && ar.left()) {
+            io(ar, w->level_);
+            if (w->level_.size() != w->tiles_.size()) return false;
+            for (uint8_t l : w->level_) if (l > kMaxLevel) return false;
+        }
         if (!ar.ok || ar.left()) return false;
+        w->shapeCorners();
         w->events.clear();
         w->rebuildIndex();
         out = std::move(w);

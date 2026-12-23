@@ -132,7 +132,19 @@ struct Script {
         } else if (op == "reveal") g.reveal(true);
         else if (op == "center") { in >> a >> b; g.centerOn(g.world()->player(g.me()).start + Vec2{a, b}); }
         else if (op == "zoom") { in >> a; g.setZoom(a); }
-        else if (op == "print") {
+        else if (op == "aim") {  // how far, in pixels, the ground found under the pointer is from it
+            float worst = 0;
+            int on = 0;
+            for (float y = 60; y < 640; y += 3)
+                for (float x = 2; x < 1278; x += 3) {
+                    Vec2 t = g.tileAt({x, y});
+                    if (!g.world()->inMap(int(std::floor(t.x)), int(std::floor(t.y)))) continue;
+                    P back = g.screenOf(t);
+                    worst = std::max(worst, std::hypot(back.x - x, back.y - y));
+                    on += g.world()->height(t) > 0;
+                }
+            std::printf("aim: worst error %.3f px, %d points on hills\n", double(worst), on);
+        } else if (op == "print") {
             const World& w = *g.world();
             const Player& p = w.player(g.me());
             int busy = 0;
@@ -198,7 +210,7 @@ int main(int argc, char** argv) {
     }
 
     SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "1");
-    SDL_SetAppMetadata("Fenmark", "1.3", "local.fenmark");
+    SDL_SetAppMetadata("Fenmark", "1.4", "local.fenmark");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) { std::fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (scripted ? SDL_WINDOW_HIDDEN : 0);
     SDL_Window* win = SDL_CreateWindow("Fenmark", w, h, flags);

@@ -6,6 +6,10 @@ fenland: gather, build, advance through three eras, and bring down every rival M
 Every so often the tide rises. Flooded fen more than halves walking speed, so the fords
 between holds open and close, and barley plots beside the fen yield 35% more food.
 
+Every hold has a hill in reach. Blows from above do a quarter more harm and from below a
+quarter less, whoever stands on a hill sees and shoots further, and climbing is slow. Only
+walls can be built on a slope.
+
 ![A battle beside a brick-era hold](docs/screenshot.png)
 
 ## Build and play
@@ -34,7 +38,7 @@ tested at every skill: a stand-in player must win it, and leaving it alone must 
 
 ## Sharing it
 
-`packaging/make-app.sh` builds `dist/Fenmark-1.3.zip`, a self-contained Mac app with a note on
+`packaging/make-app.sh` builds `dist/Fenmark-1.4.zip`, a self-contained Mac app with a note on
 how to open it. Raise `VERSION` in the script for each release; everyone in an online match
 should have the same one.
 
@@ -74,7 +78,8 @@ three minutes of play and whenever you leave a match or quit. A loaded match sta
 Saves live in `~/Library/Application Support/Fenmark/` on macOS. Use `--saves DIR` to keep
 them elsewhere. When a saved field is added or changed, update `src/sim/save.cpp` and raise
 the versions in `src/app/saves.h`; older saves are then refused with a clear message.
-Campaign saves have a version of their own, so ordinary matches still open in Fenmark 1.2.
+Matches and chapters started before 1.4 have no hills and carry on without them. Saves with
+hills need 1.4 or later; earlier versions say so.
 
 ## Layout
 
@@ -97,10 +102,6 @@ Campaign saves have a version of their own, so ordinary matches still open in Fe
 minutes). `./build/fenmark --script FILE` drives the real interface from a text file:
 `click x y`, `rclick x y`, `drag x1 y1 x2 y2`, `key NAME`, `wait FRAMES`, `forward TICKS`,
 `shot FILE.png`, `print`. The full list is in `src/app/main.cpp`.
-
-## Not included
-
-Hills.
 
 ## License
 

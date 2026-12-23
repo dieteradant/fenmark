@@ -157,8 +157,9 @@ void Game::drawMinimap() {
             const Tile& t = world_->tile(x, y);
             Color col = t.res == Res::Timber ? Color::hex(0x55683A) : t.res != Res::None ? art::resColor(t.res).lit(1.15f) : tint_[size_t(y * n + x)];
             if (t.terrain == Terrain::Fen) col = mix(col, Color::hex(0x4F7F80), 0.2f + 0.6f * flood);
+            const float hill = shade_[size_t((y + 1) * (n + 1) + x + 1)];
             float X = float(x), Y = float(y), S = float(step);
-            c_.quad(miniPoint({X, Y}), miniPoint({X + S, Y}), miniPoint({X + S, Y + S}), miniPoint({X, Y + S}), col.lit(0.35f + 0.65f * l));
+            c_.quad(miniPoint({X, Y}), miniPoint({X + S, Y}), miniPoint({X + S, Y + S}), miniPoint({X, Y + S}), col.lit((0.35f + 0.65f * l) * hill));
         }
     for (EntityId id : world_->active()) {
         const Entity* e = world_->get(id);
@@ -184,7 +185,7 @@ void Game::drawMinimap() {
     Box a = worldArea();
     P q[4] = {{a.x, a.y}, {a.x + a.w, a.y}, {a.x + a.w, a.y + a.h}, {a.x, a.y + a.h}};
     c_.clip({0, h_ - kBottom, kMiniW + 20, kBottom});
-    for (int i = 0; i < 4; i++) c_.line(miniPoint(toTile(q[i])), miniPoint(toTile(q[(i + 1) & 3])), 1.3f, kPaper);
+    for (int i = 0; i < 4; i++) c_.line(miniPoint(flatTile(q[i])), miniPoint(flatTile(q[(i + 1) & 3])), 1.3f, kPaper);
     c_.unclip();
 }
 
@@ -653,7 +654,7 @@ void Game::drawHelp() {
     misc_.clear();
     card_.clear();
     c_.rect({0, 0, w_, h_}, Color::hex(0x14110E, 0.5f));
-    Box b{w_ / 2 - 400, h_ / 2 - 285, 800, 560};
+    Box b{w_ / 2 - 400, h_ / 2 - 300, 800, 600};
     panel(b);
     c_.text("How to hold the fen", b.x + 26, b.y + 16, Font::Head, kPaper);
     static const char* keys[][2] = {
@@ -677,11 +678,12 @@ void Game::drawHelp() {
         y += c_.paragraph(t, x, y, w, Font::Body, kPaper) + 11;
     };
     part("Winning", "Bring down every rival Moothall. Lose all of yours and you are out.");
-    part("The tide", "Fen floods for about a minute, then drains. Flooded fen more than halves walking speed for everyone, so cross dry or make them cross wet.");
+    part("The tide", "Fen floods for about a minute, then drains. Flooded fen more than halves walking speed for everyone.");
+    part("High ground", "Blows from above do a quarter more harm, from below a quarter less. Hills give longer sight and range. Climbing is slow, and slopes take only walls.");
     part("Barley beside fen", "Plots touching fen yield 35% more food.");
     part("What beats what", "Spearhands stop Riders. Riders run down Slingers. Slingers wear out foot. Wardens beat Spearhands. Rams and Firepots break buildings.");
     part("Barter", "From the Oak Era the Moothall swaps spare food or timber for iron and clay.");
-    Box m{b.x + b.w - 176, b.y + b.h - 54, 150, 36};
+    Box m{b.x + 26, b.y + b.h - 56, 150, 36};
     menuButton(m, "Close", true);
     misc_.push_back({m, 0, "", "", {}, nullptr, false, 0, 0, [this] { help_ = false; }});
 }

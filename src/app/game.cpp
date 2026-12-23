@@ -58,6 +58,35 @@ void Game::resetView() {
     zoom_ = 1.25f;
     tint_.clear();
     for (int i = 0; i < world_->size() * world_->size(); i++) tint_.push_back(groundColor(world_->tile(i)));
+    for (int y = 0; y < world_->size(); y++)  // thin, dry turf shows where the slopes are
+        for (int x = 0; x < world_->size(); x++)
+            if (Color& c = tint_[size_t(y * world_->size() + x)]; world_->steep(x, y)) c = mix(c, Color::hex(0x8C7446), 0.42f);
+    shadeHills();
+}
+
+// Light on the corners of the tiles, from a sun standing to the left. Taken from a softened
+// copy of the ground, so hills look like earth and not like cut stone.
+void Game::shadeHills() {
+    const int n = world_->size(), m = n + 1;
+    shade_.assign(size_t(m * m), 1.0f);
+    if (!world_->hilly()) return;
+    std::vector<float> soft(size_t(m * m)), next(size_t(m * m));
+    for (int y = 0; y < m; y++)
+        for (int x = 0; x < m; x++) soft[size_t(y * m + x)] = float(world_->cornerLevel(x, y));
+    auto at = [&](int x, int y) { return soft[size_t(std::clamp(y, 0, n) * m + std::clamp(x, 0, n))]; };
+    for (int pass = 0; pass < 1; pass++) {
+        for (int y = 0; y < m; y++)
+            for (int x = 0; x < m; x++)
+                next[size_t(y * m + x)] = at(x, y) * 0.25f + (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) * 0.125f +
+                                          (at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1)) * 0.0625f;
+        std::swap(soft, next);
+    }
+    for (int y = 0; y < m; y++)
+        for (int x = 0; x < m; x++) {
+            float gx = (at(x + 1, y) - at(x - 1, y)) * 0.5f, gy = (at(x, y + 1) - at(x, y - 1)) * 0.5f;
+            // Turned to the left is bright, to the right or to us is darker, and height catches light.
+            shade_[size_t(y * m + x)] = std::clamp(1 + 0.36f * (gx - gy) + 0.20f * (gx + gy) + 0.035f * at(x, y), 0.55f, 1.28f);
+        }
 }
 
 // ------------------------------------------------------------ saved games
@@ -72,6 +101,7 @@ bool Game::save(const std::string& slot) {
     info.rivals = world_->playerCount() - 1;
     info.skill = mission_ ? int(mission_->skill()) : ais_.empty() ? 1 : int(ais_[0].skill());
     if (mission_) info.chapter = mission_->index();
+    info.hilly = world_->hilly();
     // The player's own view first, then the chapter if there is one, then the match.
     Writer ar;
     io(ar, cam_); io(ar, zoom_); io(ar, speed_); io(ar, guide_); io(ar, steps_); io(ar, sel_); io(ar, groups_);
@@ -160,13 +190,24 @@ void Game::backdrop() {
 
 // ------------------------------------------------------------ view
 
-P Game::toScreen(float x, float y, float z) const {
+P Game::toScreen(float x, float y, float z) const { return flatScreen(x, y, z + lift({x, y})); }
+
+P Game::flatScreen(float x, float y, float z) const {
     float cx = w_ * 0.5f, cy = screen_ == Screen::Menu ? h_ * 0.5f : kTop + (h_ - kTop - kBottom) * 0.5f;
     return {cx + ((x - cam_.x) - (y - cam_.y)) * 32 * zoom_, cy + ((x - cam_.x) + (y - cam_.y)) * 16 * zoom_ - z * 34 * zoom_};
 }
 
+// Raise the ground under the guess until it meets the pointer. Slopes are gentle enough that
+// each round at least shrinks the error by a quarter.
 Vec2 Game::toTile(P s) const {
-    P o = toScreen(0, 0);
+    Vec2 t = flatTile(s);
+    if (world_->hilly())
+        for (int i = 0; i < 24; i++) t = flatTile({s.x, s.y + lift(t) * 34 * zoom_});
+    return t;
+}
+
+Vec2 Game::flatTile(P s) const {
+    P o = flatScreen(0, 0);
     float a = (s.x - o.x) / (32 * zoom_), b = (s.y - o.y) / (16 * zoom_);
     return {(a + b) * 0.5f, (b - a) * 0.5f};
 }
@@ -365,7 +406,8 @@ void Game::draw() {
 
 void Game::drawWorld() {
     // Tile bounds of the visible diamond.
-    Vec2 a = toTile({0, 0}), b = toTile({w_, 0}), c = toTile({0, h_}), d = toTile({w_, h_});
+    const float below = h_ + kMaxLevel * kRise * 34 * zoom_;  // hills reach up into view
+    Vec2 a = flatTile({0, 0}), b = flatTile({w_, 0}), c = flatTile({0, below}), d = flatTile({w_, below});
     int n = world_->size();
     int x0 = std::clamp(int(std::min({a.x, b.x, c.x, d.x})) - 1, 0, n - 1), x1 = std::clamp(int(std::max({a.x, b.x, c.x, d.x})) + 3, 0, n - 1);
     int y0 = std::clamp(int(std::min({a.y, b.y, c.y, d.y})) - 1, 0, n - 1), y1 = std::clamp(int(std::max({a.y, b.y, c.y, d.y})) + 3, 0, n - 1);
@@ -403,10 +445,12 @@ void Game::drawGround(int x0, int y0, int x1, int y1) {
             P a = toScreen(float(x), float(y)), b = toScreen(x + 1.0f, float(y)), c = toScreen(x + 1.0f, y + 1.0f), d = toScreen(float(x), y + 1.0f);
             Color ca = mix(kNight, corner(x, y), l0), cb = mix(kNight, corner(x + 1, y), l1), cc = mix(kNight, corner(x + 1, y + 1), l2), cd = mix(kNight, corner(x, y + 1), l3);
             Color cm = mix(kNight, color(x, y), lm);
-            c_.tri(a, b, m, ca, cb, cm);
-            c_.tri(b, c, m, cb, cc, cm);
-            c_.tri(c, d, m, cc, cd, cm);
-            c_.tri(d, a, m, cd, ca, cm);
+            const size_t k = size_t(y * (n + 1) + x);
+            const float sa = shade_[k], sb = shade_[k + 1], sd = shade_[k + size_t(n) + 1], sc = shade_[k + size_t(n) + 2], sm = (sa + sb + sc + sd) / 4;
+            c_.tri(a, b, m, ca.lit(sa), cb.lit(sb), cm.lit(sm));
+            c_.tri(b, c, m, cb.lit(sb), cc.lit(sc), cm.lit(sm));
+            c_.tri(c, d, m, cc.lit(sc), cd.lit(sd), cm.lit(sm));
+            c_.tri(d, a, m, cd.lit(sd), ca.lit(sa), cm.lit(sm));
 
             const Tile& t = world_->tile(x, y);
             if (lm <= 0) continue;
@@ -421,7 +465,7 @@ void Game::drawGround(int x0, int y0, int x1, int y1) {
                     c_.line({r.x - w, r.y}, {r.x + w, r.y - 0.6f * s}, 1.2f * s, rc);
                 }
             } else if (t.res == Res::None && !t.occ && t.terrain != Terrain::Fen) {
-                Color blade = tint_[size_t(y * n + x)].lit(0.74f * lm);
+                Color blade = tint_[size_t(y * n + x)].lit(0.74f * lm * sm);
                 if (v % 3 == 0)
                     for (int i = 0; i < 3; i++) {
                         P g{m.x + ((v * (i + 2)) % 44 - 22) * s, m.y + ((v * (i + 5)) % 17 - 8) * s};
@@ -438,7 +482,7 @@ void Game::drawGround(int x0, int y0, int x1, int y1) {
     for (EntityId id : world_->active()) {
         const Entity* e = world_->get(id);
         if (!e || e->kind != Kind::Plot || !(reveal_ || (e->seen >> me_ & 1))) continue;
-        P o = toScreen(float(e->rect.x), float(e->rect.y));
+        P o = flatScreen(float(e->rect.x), float(e->rect.y), lift(e->pos));
         if (o.x < -120 * zoom_ || o.x > w_ + 120 * zoom_ || o.y < -90 * zoom_ || o.y > h_ + 20) continue;
         float l = reveal_ || world_->canSee(me_, *e) ? 1.0f : 0.55f;
         art::plotGround(c_, {o.x, o.y, zoom_}, e->progress, e->stock / 320.0f, e->rich, l);
@@ -452,7 +496,8 @@ void Game::drawGround(int x0, int y0, int x1, int y1) {
         if (isBuilding(e->kind)) {
             const TileRect& r = e->rect;
             float g = 0.12f;
-            P q[4] = {toScreen(r.x - g, r.y - g), toScreen(r.x + r.w + g, r.y - g), toScreen(r.x + r.w + g, r.y + r.h + g), toScreen(r.x - g, r.y + r.h + g)};
+            const float z = lift(e->pos);
+            P q[4] = {flatScreen(r.x - g, r.y - g, z), flatScreen(r.x + r.w + g, r.y - g, z), flatScreen(r.x + r.w + g, r.y + r.h + g, z), flatScreen(r.x - g, r.y + r.h + g, z)};
             for (int i = 0; i < 4; i++) c_.line(q[i], q[(i + 1) & 3], 2.2f, col);
             if (e->hasRally && e->owner == me_) {
                 P f = toScreen(e->rally.x, e->rally.y), o = toScreen(e->pos.x, e->pos.y);
@@ -522,7 +567,7 @@ void Game::drawObjects(int x0, int y0, int x1, int y1) {
         bool chosen = std::find(sel_.begin(), sel_.end(), e.id) != sel_.end();
         float maxHp = world_->maxHp(e);
         if (isBuilding(e.kind)) {
-            P o = toScreen(float(e.rect.x), float(e.rect.y));
+            P o = flatScreen(float(e.rect.x), float(e.rect.y), lift(e.pos));
             float l = reveal_ || world_->canSee(me_, e) ? 1.0f : 0.55f;
             art::building(c_, {o.x, o.y, zoom_}, e.kind, eraOf(e.owner), tm, e.progress, time_ + float(e.id % 13), l);
             float hurt = e.hp / maxHp;
@@ -573,16 +618,17 @@ void Game::drawShots() {
         float k = std::min(1.0f, (s.t + alpha_ * kDt) / s.duration);
         Vec2 at = s.from + (s.to - s.from) * k;
         float start = isBuilding(s.kind) ? 1.6f : 0.4f;
+        const float z0 = lift(s.from), z1 = lift(s.to);  // flies straight, whatever the ground does
         bool pot = s.kind == Kind::Firepot;
-        float z = start * (1 - k) + 0.2f + std::sin(k * 3.14159f) * (pot ? 2.6f : 0.45f);
-        P p = toScreen(at.x, at.y, z), g = toScreen(at.x, at.y);
+        float z = z0 + (z1 - z0) * k + start * (1 - k) + 0.2f + std::sin(k * 3.14159f) * (pot ? 2.6f : 0.45f);
+        P p = flatScreen(at.x, at.y, std::max(z, lift(at) + 0.1f)), g = toScreen(at.x, at.y);
         c_.ellipse(g, 3 * zoom_, 1.5f * zoom_, Color::hex(0x1A1612, 0.3f), 8);
         if (pot) {
             c_.ellipse(p, 4.6f * zoom_, 4.6f * zoom_, art::resColor(Res::Clay), art::resColor(Res::Clay).lit(0.6f), 10);
             for (int i = 1; i < 5; i++) {
                 float kk = std::max(0.0f, k - i * 0.025f);
                 Vec2 b = s.from + (s.to - s.from) * kk;
-                P t = toScreen(b.x, b.y, start * (1 - kk) + 0.2f + std::sin(kk * 3.14159f) * 2.6f);
+                P t = flatScreen(b.x, b.y, z0 + (z1 - z0) * kk + start * (1 - kk) + 0.2f + std::sin(kk * 3.14159f) * 2.6f);
                 c_.ellipse(t, (4.5f - i * 0.7f) * zoom_, (4.5f - i * 0.7f) * zoom_, Color::hex(0xF2A33A, 0.7f - i * 0.13f), 8);
             }
         } else c_.ellipse(p, 2.2f * zoom_, 2.2f * zoom_, Color::hex(0xE8C49A), Color::hex(0x9A5A38), 8);
@@ -666,7 +712,7 @@ void Game::drawGhost() {
         }
         int x = int(std::floor(t.x - sz * 0.5f + 0.5f)), y = int(std::floor(t.y - sz * 0.5f + 0.5f));
         const char* why = spot(x, y);
-        P o = toScreen(float(x), float(y));
+        P o = flatScreen(float(x), float(y), lift({x + sz * 0.5f, y + sz * 0.5f}));
         if (!why) art::building(c_, {o.x, o.y, zoom_}, placing_, eraOf(me_), art::team(me_), 1, time_, 1);
         else c_.text(why, mouse_.x + 16, mouse_.y - 22, Font::Body, kWarn);
         if (!why && placing_ == Kind::Plot) {
@@ -1039,7 +1085,7 @@ void Game::event(const SDL_Event& e) {
             mouse_ = {e.motion.x, e.motion.y};
             mouseIn_ = true;
             if (panning_) {
-                Vec2 a = toTile(panFrom_), b = toTile(mouse_);
+                Vec2 a = flatTile(panFrom_), b = flatTile(mouse_);
                 cam_ = cam_ + (a - b);
                 clampCam();
                 panFrom_ = mouse_;
@@ -1060,9 +1106,9 @@ void Game::event(const SDL_Event& e) {
             break;
         case SDL_EVENT_MOUSE_WHEEL:
             if (screen_ == Screen::Playing && !overHud(mouse_)) {
-                Vec2 before = toTile(mouse_);
+                Vec2 before = flatTile(mouse_);
                 zoom_ = std::clamp(zoom_ * std::pow(1.1f, e.wheel.y), 0.6f, 2.6f);
-                Vec2 after = toTile(mouse_);
+                Vec2 after = flatTile(mouse_);
                 cam_ = cam_ + (before - after);
                 clampCam();
             }

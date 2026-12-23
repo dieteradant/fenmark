@@ -65,6 +65,7 @@ public:
     void fastForward(int ticks);
     World* world() { return world_.get(); }
     P screenOf(Vec2 t) const { return toScreen(t.x, t.y); }
+    Vec2 tileAt(P p) const { return toTile(p); }
     const std::vector<EntityId>& selection() const { return sel_; }
     void centerOn(Vec2 p) { cam_ = p; clampCam(); }
     void reveal(bool on) { reveal_ = on; }
@@ -73,7 +74,14 @@ public:
 
 private:
     // --- view
-    P toScreen(float x, float y, float z = 0) const;
+    P toScreen(float x, float y, float z = 0) const;   // a point standing on the ground there
+    P flatScreen(float x, float y, float z = 0) const; // the same as if there were no hills
+    Vec2 flatTile(P s) const;
+    float lift(Vec2 at) const { return world_->height(at) * kRise; }
+    // Under half a tile a level, so no slope ever hides ground behind it and every point on
+    // the screen shows exactly one place.
+    static constexpr float kRise = 0.46f;
+    void shadeHills();
     Vec2 toTile(P s) const;
     void clampCam();
     Box worldArea() const { return {0, kTop, w_, h_ - kTop - kBottom}; }
@@ -208,6 +216,7 @@ private:
     Vec2 lastAlert_;
     bool hasAlert_ = false;
     std::vector<Color> tint_;      // per-tile ground colour
+    std::vector<float> shade_;     // light on each corner of the ground
     std::array<bool, 7> steps_{};  // first-steps checklist
     int me_ = 0;
     int menuRivals_ = 1;

@@ -7,15 +7,17 @@
 
 namespace fen {
 
-// Raise both when the saved layout changes. Campaign chapters carry extra state, so they are
-// marked with a version of their own and ordinary matches stay readable by Fenmark 1.2.
-constexpr uint32_t kSaveVersion = 1, kChapterVersion = 2;
+// Raise these when the saved layout changes. A file is marked with the oldest layout that
+// holds it, so earlier Fenmarks open what they can and turn the rest away politely:
+// 1.2 reads flat matches, 1.3 also flat chapters. Those with hills need 1.4.
+constexpr uint32_t kSaveVersion = 1, kChapterVersion = 2, kHillyVersion = 3, kHillyChapterVersion = 4;
 
 struct SaveInfo {
     int64_t savedAt = 0;  // unix seconds
     int64_t ticks = 0;
     int era = 0, pop = 0, rivals = 1, skill = 1;
     int chapter = -1;     // campaign chapter, or -1 for an ordinary match
+    bool hilly = false;   // only needed when writing
 };
 
 struct SaveSlot {

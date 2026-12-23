@@ -109,6 +109,45 @@ void MapGen::run() {
     }
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++) w.refreshBlock(x, y);
+    hills();
+}
+
+// Comes last and draws nothing from the match's own dice, so the rest of a map is the same
+// with hills or without. Holds stand on level ground, each with a hill of its own in reach.
+void MapGen::hills() {
+    const int n = w.n_;
+    auto raise = [&](int x, int y, int to) {
+        if (!w.inMap(x, y)) return;
+        for (int p = 0; p < w.cfg_.players; p++) if (dist(w.players_[size_t(p)].start, {x + 0.5f, y + 0.5f}) < 13) return;
+        uint8_t& l = w.level_[size_t(w.idx(x, y))];
+        l = std::max(l, uint8_t(std::clamp(to, 0, kMaxLevel)));
+    };
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++) {
+            float h = noise(x / 11.0f, y / 11.0f, 31);
+            raise(x, y, h > 0.68f ? 3 : h > 0.62f ? 2 : h > 0.56f ? 1 : 0);
+        }
+    for (int p = 0; p < w.cfg_.players; p++) {
+        Vec2 s = w.players_[size_t(p)].start, best = s;
+        int most = -1;
+        for (int i = 0; i < 48; i++) {  // the driest and most open spot at about the usual distance
+            float a = float(i % 16) * 0.3927f, far = 18.5f + 2.0f * float(i / 16);
+            Vec2 at = s + Vec2{std::floor(std::cos(a) * far), std::floor(std::sin(a) * far)};
+            int dry = 0;
+            for (int y = -6; y <= 6; y++)
+                for (int x = -6; x <= 6; x++) {
+                    if (!w.inMap(int(at.x) + x, int(at.y) + y)) continue;
+                    const Tile& t = w.tile(int(at.x) + x, int(at.y) + y);
+                    if (t.terrain > Terrain::Heath) continue;
+                    dry++;
+                    if (t.res == Res::None && std::max(std::abs(x), std::abs(y)) <= 3) dry += 2;
+                }
+            if (dry > most) { most = dry; best = at; }
+        }
+        for (int y = -7; y <= 7; y++)  // a flat crown, broad enough for a tower or two
+            for (int x = -7; x <= 7; x++) raise(int(best.x) + x, int(best.y) + y, int(5.0f - Vec2{float(x), float(y)}.len() / 1.7f));
+    }
+    w.settleHills();
 }
 
 void MapGen::cluster(Vec2 s, float angle, float d, Res r, int count, int amount) {

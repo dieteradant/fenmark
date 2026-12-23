@@ -18,6 +18,8 @@ World::World(const WorldConfig& cfg) : cfg_(cfg), rng_(cfg.seed) {
     size_t total = size_t(n_ * n_);
     tiles_.resize(total);
     tileWorkers_.resize(total);
+    level_.resize(total);
+    corner_.resize(size_t((n_ + 1) * (n_ + 1)));
     g_.resize(total);
     from_.resize(total);
     stamp_.resize(total);
@@ -79,6 +81,70 @@ float World::secondsToTurn() const {
     return 0;
 }
 
+bool World::steep(int x, int y) const {
+    if (!hilly_) return false;
+    int a = cornerLevel(x, y);
+    return cornerLevel(x + 1, y) != a || cornerLevel(x, y + 1) != a || cornerLevel(x + 1, y + 1) != a;
+}
+
+// Each tile is four triangles meeting in its middle, exactly as it is drawn.
+float World::height(Vec2 p) const {
+    if (!hilly_) return 0;
+    int x = std::clamp(int(p.x), 0, n_ - 1), y = std::clamp(int(p.y), 0, n_ - 1);
+    float u = std::clamp(p.x - float(x), 0.0f, 1.0f), v = std::clamp(p.y - float(y), 0.0f, 1.0f);
+    float a = float(cornerLevel(x, y)), b = float(cornerLevel(x + 1, y)), c = float(cornerLevel(x + 1, y + 1)), d = float(cornerLevel(x, y + 1));
+    if (a == b && b == c && c == d) return a;
+    float m = (a + b + c + d) * 0.25f;
+    // How far out from the middle, and along which edge.
+    float du = u - 0.5f, dv = v - 0.5f;
+    float out = 2 * std::max(std::abs(du), std::abs(dv));
+    if (out < 0.0001f) return m;
+    float s, e0, e1;
+    if (std::abs(dv) >= std::abs(du)) { s = du / out + 0.5f; e0 = dv < 0 ? a : d; e1 = dv < 0 ? b : c; }
+    else { s = dv / out + 0.5f; e0 = du < 0 ? a : b; e1 = du < 0 ? d : c; }
+    return m + (e0 + (e1 - e0) * s - m) * out;
+}
+
+float World::slant(Vec2 from, Vec2 to) const {
+    if (!hilly_) return 1;
+    float d = height(from) - height(to);
+    return d > 0.6f ? kDownhill : d < -0.6f ? kUphill : 1.0f;
+}
+
+float World::sightOf(const Entity& e) const {
+    return def(e.kind).sight + (hilly_ ? std::floor(height(e.pos) + 0.5f) : 0.0f);
+}
+
+void World::settleHills() {
+    // Two sweeps bring every tile to within one level of its neighbours, starting from the wet.
+    std::vector<int> cap(level_.begin(), level_.end());
+    for (size_t i = 0; i < cap.size(); i++)
+        if (tiles_[i].terrain >= Terrain::Fen) cap[i] = -1;
+        else cap[i] = std::min(cap[i], kMaxLevel);
+    auto lower = [&](int x, int y, int dx, int dy) {
+        if (inMap(x + dx, y + dy)) cap[size_t(idx(x, y))] = std::min(cap[size_t(idx(x, y))], cap[size_t(idx(x + dx, y + dy))] + 1);
+    };
+    for (int y = 0; y < n_; y++)
+        for (int x = 0; x < n_; x++) { lower(x, y, -1, 0); lower(x, y, -1, -1); lower(x, y, 0, -1); lower(x, y, 1, -1); }
+    for (int y = n_ - 1; y >= 0; y--)
+        for (int x = n_ - 1; x >= 0; x--) { lower(x, y, 1, 0); lower(x, y, 1, 1); lower(x, y, 0, 1); lower(x, y, -1, 1); }
+    for (size_t i = 0; i < cap.size(); i++) level_[i] = uint8_t(std::max(0, cap[i]));
+    shapeCorners();
+}
+
+void World::shapeCorners() {
+    hilly_ = false;
+    for (int y = 0; y <= n_; y++)
+        for (int x = 0; x <= n_; x++) {
+            int h = 0;
+            for (int oy = -1; oy <= 0; oy++)
+                for (int ox = -1; ox <= 0; ox++)
+                    if (inMap(x + ox, y + oy)) h = std::max(h, level(x + ox, y + oy));
+            corner_[size_t(y * (n_ + 1) + x)] = uint8_t(h);
+            hilly_ |= h > 0;
+        }
+}
+
 bool World::visible(int p, Vec2 pos) const {
     return players_[size_t(p)].vis[size_t(tileOf(pos))] == 2;
 }
@@ -108,6 +174,7 @@ const char* World::canPlace(int p, Kind k, int x, int y) const {
             if (t.terrain == Terrain::Water) return "Too deep to build";
             if (t.terrain == Terrain::Fen && k != Kind::Wall && k != Kind::Gate) return "Too wet to build";
             if (t.res != Res::None) return "Something is in the way";
+            if (k != Kind::Wall && k != Kind::Gate && (steep(tx, ty) || level(tx, ty) != level(x, y))) return "Too steep to build";
             if (t.occ) {
                 const Entity* o = get(t.occ);
                 bool swap = k == Kind::Gate && o && o->kind == Kind::Wall && o->owner == p;
@@ -175,6 +242,7 @@ float World::attackOf(const Entity& e) const {
 float World::rangeOf(const Entity& e) const {
     float r = def(e.kind).range;
     if (e.kind == Kind::Slinger || e.kind == Kind::Tower) r += 1.0f * players_[e.owner].level(Tech::Shot);
+    if (r > 0 && hilly_) r += 0.5f * std::floor(height(e.pos) + 0.5f);
     return r;
 }
 
@@ -418,7 +486,7 @@ void World::updateVision() {
     for (EntityId id : active_) {
         const Entity* e = get(id);
         if (!e) continue;
-        float s = e->done() ? def(e->kind).sight : 2.0f;
+        float s = e->done() ? sightOf(*e) : 2.0f;
         auto& vis = players_[e->owner].vis;
         int R = int(s) + 1, cx = int(e->pos.x), cy = int(e->pos.y);
         for (int y = std::max(0, cy - R); y <= std::min(n_ - 1, cy + R); y++)
@@ -757,6 +825,7 @@ void World::strike(Entity& e, Entity& t) {
     }
     float amount = attackOf(e) + (def(t.kind).cls == d.bonusVs ? d.bonus : 0) - armorOf(t, false);
     if (isBuilding(t.kind) && e.kind == Kind::Rider) amount *= 0.6f;
+    amount *= slant(e.pos, t.pos);
     damage(t.id, std::max(1.0f, amount), e.owner, e.id);
 }
 
@@ -766,7 +835,7 @@ void World::land(const Projectile& s) {
     float base = src ? attackOf(*src) : d.attack;
     auto hit = [&](Entity& t, float scale) {
         float a = base + (def(t.kind).cls == d.bonusVs ? d.bonus : 0);
-        damage(t.id, std::max(1.0f, a * scale - armorOf(t, true)), s.owner, s.source);
+        damage(t.id, std::max(1.0f, (a * scale - armorOf(t, true)) * slant(s.from, t.pos)), s.owner, s.source);
     };
     if (s.kind != Kind::Firepot) {
         if (Entity* t = get(s.target)) hit(*t, 1);
@@ -815,7 +884,7 @@ bool World::fight(Entity& e) {
         return true;
     }
     TileRect r = isBuilding(t->kind) ? t->rect : TileRect{int(t->pos.x), int(t->pos.y), 1, 1};
-    if (!isBuilding(t->kind) && d < 1.6f && lineClear(e.pos, t->pos, e.owner)) {
+    if (!isBuilding(t->kind) && d < 1.6f && lineClear(e.pos, t->pos, e.owner, false)) {
         // Close quarters: step straight at them.
         e.path = {t->pos};
         e.pathAt = 0;

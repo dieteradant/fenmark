@@ -5,7 +5,7 @@
 #   SIGN_ID="Developer ID Application: ..."          sign with a certificate
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=1.3
+VERSION=1.4
 if [ -z "${SDL_PREFIX:-}" ]; then
     # Prefer our own SDL (see build-sdl.sh); Homebrew's runs only on recent Apple silicon Macs.
     if [ -f third_party/sdl3/lib/libSDL3.0.dylib ]; then SDL_PREFIX="$PWD/third_party/sdl3"; else SDL_PREFIX=$(brew --prefix sdl3); fi

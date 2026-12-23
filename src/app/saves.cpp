@@ -27,7 +27,7 @@ bool Saves::write(const std::string& slot, const SaveInfo& info, const std::vect
     char magic[8];
     std::memcpy(magic, kMagic, 8);
     file.raw(magic, 8);
-    uint32_t version = i.chapter >= 0 ? kChapterVersion : kSaveVersion;
+    uint32_t version = i.hilly ? (i.chapter >= 0 ? kHillyChapterVersion : kHillyVersion) : i.chapter >= 0 ? kChapterVersion : kSaveVersion;
     uint64_t sum = checksum(payload.out.data(), payload.out.size());
     fen::io(file, version);
     fen::io(file, sum);
@@ -53,11 +53,11 @@ const char* Saves::read(const std::string& slot, SaveInfo& info, std::vector<uin
     fen::io(ar, version);
     fen::io(ar, sum);
     if (!ar.ok || std::memcmp(magic, kMagic, 8)) return "This save is damaged";
-    if (version != kSaveVersion && version != kChapterVersion) return "Saved by another version of Fenmark";
+    if (version < kSaveVersion || version > kHillyChapterVersion) return "Saved by another version of Fenmark";
     if (checksum(ar.at, ar.left()) != sum) return "This save is damaged";
     io(ar, info);
     info.chapter = -1;
-    if (version == kChapterVersion) fen::io(ar, info.chapter);
+    if (version == kChapterVersion || version == kHillyChapterVersion) fen::io(ar, info.chapter);
     if (!ar.ok) return "This save is damaged";
     body.assign(ar.at, ar.end);
     return nullptr;

@@ -88,7 +88,7 @@ bool World::findPath(const Entity& e, std::vector<Vec2>& out, bool& partial) {
             if (d >= 4 && (!passable(cx, ny, p) || !passable(nx, cy, p))) continue;
             size_t ni = size_t(idx(nx, ny));
             if (closed_[ni] == stampNow_) continue;
-            float step = (d >= 4 ? 1.4142f : 1.0f) * (tiles_[ni].terrain == Terrain::Fen ? fenCost : 1.0f);
+            float step = (d >= 4 ? 1.4142f : 1.0f) * (tiles_[ni].terrain == Terrain::Fen ? fenCost : steep(nx, ny) ? 1.25f : 1.0f);
             float ng = g_[size_t(cur)] + step;
             if (stamp_[ni] != stampNow_ || ng < g_[ni]) {
                 stamp_[ni] = stampNow_;
@@ -126,18 +126,20 @@ bool World::findPath(const Entity& e, std::vector<Vec2>& out, bool& partial) {
     return !partial;
 }
 
-bool World::lineClear(Vec2 a, Vec2 b, int p) const {
+bool World::lineClear(Vec2 a, Vec2 b, int p, bool minding) const {
     Vec2 d = b - a;
     float len = d.len();
     if (len < 0.01f) return true;
     Vec2 side{-d.y / len * 0.27f, d.x / len * 0.27f};
     bool wetOk = flood() < 0.2f || tile(tileOf(a)).terrain == Terrain::Fen;
+    bool climbOk = !minding || !hilly_ || steep(int(a.x), int(a.y));
     int steps = int(len / 0.25f) + 1;
     for (int i = 1; i <= steps; i++) {
         Vec2 c = a + d * (float(i) / steps);
         for (Vec2 q : {c + side, c - side})
             if (!passable(int(std::floor(q.x)), int(std::floor(q.y)), p)) return false;
         if (!wetOk && tile(tileOf(c)).terrain == Terrain::Fen) return false;
+        if (!climbOk && steep(int(c.x), int(c.y))) return false;
     }
     return true;
 }
@@ -165,6 +167,11 @@ void World::advance(Entity& e) {
     }
     float speed = def(e.kind).speed * kDt;
     if (tile(tileOf(e.pos)).terrain == Terrain::Fen) speed *= 1.0f - 0.55f * flood();
+    if (hilly_ && steep(int(e.pos.x), int(e.pos.y))) {
+        Vec2 to = e.path[e.pathAt] - e.pos;
+        float len = to.len();
+        if (len > 0.01f && height(e.pos + to * (0.3f / len)) > height(e.pos) + 0.05f) speed *= kClimb;
+    }
     Vec2 before = e.pos;
     float left = speed;
     while (left > 0.0001f && e.pathAt < e.path.size()) {

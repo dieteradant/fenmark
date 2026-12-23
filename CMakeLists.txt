@@ -28,7 +28,8 @@ enable_testing()
 foreach(t gathering training farming walls counters rams barter tide reachable deterministic
           saving damaged_saves
           chapter_saves
-          match31 match32 match33 match34)
+          hills high_ground building_on_hills flat_saves
+          matches31 matches35 matches39 matches43)
   add_test(NAME ${t} COMMAND fentests ${t})
 endforeach()
 foreach(c RANGE 1 6)

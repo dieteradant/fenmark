@@ -21,6 +21,13 @@ struct Rng {
     int range(int lo, int hi) { return lo + int(next() % uint32_t(hi - lo + 1)); }
 };
 
+// Hills rise in whole levels, never more than one between neighbouring tiles, so all of them
+// can be walked. A tile is flat at its own level unless a neighbour stands higher; then it is
+// the slope up to that neighbour. Wet ground is always at level 0.
+constexpr int kMaxLevel = 3;
+constexpr float kClimb = 0.70f;      // walking speed uphill
+constexpr float kDownhill = 1.25f, kUphill = 0.75f;  // damage from above and from below
+
 enum class Terrain : uint8_t { Meadow, Heath, Fen, Water };
 
 struct Tile {
@@ -179,6 +186,13 @@ public:
     int winner() const { return winner_; }  // -1 while undecided
 
     float flood() const;             // 0 dry .. 1 flooded
+    int level(int x, int y) const { return level_[size_t(y * n_ + x)]; }
+    int cornerLevel(int x, int y) const { return corner_[size_t(y * (n_ + 1) + x)]; }  // x, y up to size()
+    bool steep(int x, int y) const;
+    bool hilly() const { return hilly_; }
+    float height(Vec2 p) const;      // in levels, anywhere on the map
+    float slant(Vec2 from, Vec2 to) const;  // what the ground does to a blow's damage
+    float sightOf(const Entity& e) const;
     float secondsToTurn() const;     // until the tide next starts to change
     bool passable(int x, int y, int p) const { return inMap(x, y) && !(tile(x, y).block >> p & 1); }
     bool visible(int p, Vec2 pos) const;
@@ -214,6 +228,8 @@ private:
     int tileOf(Vec2 p) const;
     void emit(Ev t, Vec2 p, int player, int arg = 0);
     void refreshBlock(int x, int y);
+    void settleHills();              // smooths level_ until it obeys the rules above
+    void shapeCorners();
     void markRect(const Entity& b);
     void kill(Entity& e, int byPlayer);
     void rebuildIndex();
@@ -229,7 +245,7 @@ private:
     void goTo(Entity& e, Vec2 p);
     void servicePaths();
     bool findPath(const Entity& e, std::vector<Vec2>& out, bool& partial);
-    bool lineClear(Vec2 a, Vec2 b, int player) const;
+    bool lineClear(Vec2 a, Vec2 b, int player, bool minding = true) const;  // minding slopes
     void advance(Entity& e);
     bool shift(Entity& e, Vec2 d);
     void separate();
@@ -257,6 +273,8 @@ private:
     Rng rng_;
     std::vector<Tile> tiles_;
     std::vector<uint8_t> tileWorkers_;
+    std::vector<uint8_t> level_, corner_;
+    bool hilly_ = false;
     mutable std::vector<Entity> ents_;
     std::vector<uint16_t> gens_;
     std::vector<uint16_t> free_;

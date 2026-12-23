@@ -11,6 +11,7 @@ struct MapGen {
 private:
     float lattice(int x, int y, uint32_t salt) const;
     float noise(float x, float y, uint32_t salt) const;
+    void hills();
     void cluster(Vec2 start, float angle, float d, Res r, int count, int amount);
 
 public:

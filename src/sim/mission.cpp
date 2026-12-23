@@ -73,7 +73,19 @@ struct Stage {
     void island(Vec2 at, int r) {
         for (int y = -r; y <= r; y++)
             for (int x = -r; x <= r; x++)
-                if (x * x + y * y <= r * r + 1) dryOut(int(at.x) + x, int(at.y) + y);
+                if (x * x + y * y <= r * r + 1) { dryOut(int(at.x) + x, int(at.y) + y); level(int(at.x) + x, int(at.y) + y, 0); }
+        w.settleHills();
+    }
+    void level(int x, int y, int to) { if (w.inMap(x, y)) w.level_[size_t(w.idx(x, y))] = uint8_t(to); }
+    // A flat-topped rise, sloping away outside the radius.
+    void rise(Vec2 at, float r, int to) {
+        for (int y = -20; y <= 20; y++)
+            for (int x = -20; x <= 20; x++) {
+                int l = to - std::max(0, int(std::ceil(Vec2{float(x), float(y)}.len() - r)));
+                int tx = int(at.x) + x, ty = int(at.y) + y;
+                if (l > 0 && w.inMap(tx, ty) && l > w.level(tx, ty)) level(tx, ty, l);
+            }
+        w.settleHills();
     }
     // A ford, as the map generator makes them.
     void ford(Vec2 a, Vec2 b) {
@@ -106,7 +118,8 @@ struct Stage {
                         for (int tx = x - 1; tx <= x + s && ok; tx++) {
                             if (!w.inMap(tx, ty)) { ok = false; break; }
                             const Tile& t = w.tile(tx, ty);
-                            ok = !t.occ && t.terrain < Terrain::Fen && (t.res == Res::None || t.res == Res::Timber);
+                            ok = !t.occ && t.terrain < Terrain::Fen && (t.res == Res::None || t.res == Res::Timber) &&
+                                 (tx < x || ty < y || tx >= x + s || ty >= y + s || (!w.steep(tx, ty) && w.level(tx, ty) == w.level(x, y)));
                         }
                     if (!ok) continue;
                     for (int ty = y; ty < y + s; ty++)
@@ -119,6 +132,7 @@ struct Stage {
         for (int i = 0; i < n; i++) w.spawnUnit(p, k, at + Vec2{float(i % 4) * 0.8f - 1.2f, float(i / 4) * 0.8f - 0.8f});
     }
     void finish() {
+        w.settleHills();  // fords may have cut into them
         w.rebuildIndex();
         w.recount();
         w.updateVision();
@@ -157,6 +171,7 @@ Mission::Mission(int chapter, Skill skill, std::unique_ptr<World>& out, std::vec
     };
 
     switch (chapter_) {
+        case 0: st.rise(home, 9.5f, 1); break;  // the high ground itself
         case 1: {
             places_ = {far, mid + side * (n * 0.30f), mid - side * (n * 0.20f) - ahead * (n * 0.05f), mid - side * (n * 0.27f) + ahead * (n * 0.20f)};
             for (int i = 1; i <= kFamilies; i++) {
@@ -193,7 +208,8 @@ Mission::Mission(int chapter, Skill skill, std::unique_ptr<World>& out, std::vec
             w.player(1).tech[int(Tech::OakEra)] = 1;
             for (float a : {1.45f, 3.1416f, -1.45f}) {
                 Vec2 at = mid + turned(ahead * -1.0f, a) * (n * 0.30f);
-                st.island(at, 5);
+                st.island(at, 6);
+                st.rise(at, 3.5f, 2);
                 st.ford(at, mid);
                 places_.push_back(at);
                 marks_.push_back(st.put(1, Kind::Tower, at));
