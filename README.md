@@ -86,3 +86,7 @@ minutes). `./build/fenmark --script FILE` drives the real interface from a text 
 ## Not included
 
 Campaigns and hills.
+
+## License
+
+[MIT](LICENSE). The packaged app also contains SDL3, which has its own zlib license.
